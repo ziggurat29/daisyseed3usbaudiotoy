@@ -1,0 +1,118 @@
+# daisyseed3opl3synth001
+
+This is a test app for the Daisy Seed 3 using libDaisy and DaisyBootloader and
+uses my existing simple FM synth core (simple == OPL3) that is really intended
+more for nifty bleeps and bloops in deeply embedded applications.  The Daisy
+Seed 3 is greatly overprovisioned for that.
+
+
+## Clone
+
+This project uses libDaisy as a submodule (my fork, on its `integration`
+branch), and libDaisy in turn has six submodules of its own (ST HAL, CMSIS,
+CMSIS-DSP, CMSIS-Device, ST USB device library, googletest). You need all of
+them:
+
+```sh
+git clone --recursive <this repo>
+```
+
+Already cloned without `--recursive`? Then `3rdpty/libDaisy` is empty and
+nothing builds. Fix with:
+
+```sh
+git submodule update --init --recursive
+```
+
+## Build
+
+libDaisy's static library is a separate build from the application, and is
+needed first. Everything else -- compiler flags, defines, include paths,
+startup code and the linker script -- comes from
+`3rdpty/libDaisy/core/Makefile`, which this project's `Makefile` simply
+includes.
+
+The build runs in the Docker image defined in `tools/docker`, so no toolchain
+has to be installed. `build.sh` runs `make` in that image and passes its
+arguments through:
+
+```sh
+docker build -t ds3-arm tools/docker
+./build.sh libdaisy        # once, and again whenever the submodule moves
+./build.sh                 # -> build/ds3opl3.{elf,hex,bin}
+./build.sh clean
+```
+
+The image has `arm-none-eabi-gcc` 14.2.1 (Debian `gcc-arm-none-eabi`), which is
+the only compiler this has been built with. Without Docker the same two steps
+are `make -C 3rdpty/libDaisy` and `make`, with `arm-none-eabi-gcc` on your
+`PATH`; that route has not been tried here.
+
+The application is built for the Daisy bootloader as `APP_TYPE = BOOT_SRAM`:
+the bootloader copies it from QSPI flash into RAM and runs it there. Pass
+`APP_TYPE=BOOT_QSPI` to `build.sh` to execute in place from QSPI instead.
+
+## Flash
+
+Flashing runs on the host, not in the container: Docker Desktop on Windows
+cannot pass USB devices through. `flash.sh` drives the host tools, which are
+*not* part of this repository:
+
+| | Needs |
+|---|---|
+| `./flash.sh boot` | STM32CubeProgrammer, ST-LINK |
+| `./flash.sh` | STM32CubeProgrammer, ST-LINK, and a Seed 3 external loader |
+| `./flash.sh dfu` | `dfu-util`; an ST-LINK only to reset the board for you |
+
+**Once per board:** `./flash.sh boot` writes the Daisy bootloader
+(`3rdpty/libDaisy/core/dsy_bootloader_v6_4-intdfu-2000ms.bin`) to the MCU's
+internal flash.
+
+**The application** goes to QSPI flash at `0x90040000`, where the bootloader
+looks for it, by either route:
+
+- `./flash.sh` -- over SWD. Reaching the QSPI flash this way needs an external
+  loader (`.stldr`) for the Seed 3; the script expects
+  `IS25LP064A_DaisySeed3.stldr` in STM32CubeProgrammer's `ExternalLoader`
+  directory. It connects under reset: with the bootloader running, a hot-plug
+  connection could not erase.
+- `./flash.sh dfu` -- over USB-C, through the Daisy bootloader. The bootloader
+  listens for only about 2 s after reset, so the script resets the board through
+  the ST-LINK and catches that window. With no ST-LINK, use
+  `./flash.sh dfu noreset` and reset the board by hand. STM32CubeProgrammer's
+  own DFU mode connects to the Daisy bootloader but fails to erase, which is why
+  this uses `dfu-util`.
+
+`flash.sh` looks for STM32CubeProgrammer in its default install directory and
+for `dfu-util` under `local/bin/dfu-util/`; set `CUBEPROG_DIR` or `DFU_UTIL` to
+point elsewhere.
+
+## Debug
+
+`debug/openocd.cfg` configures a host OpenOCD for the Seed 3 over ST-LINK SWD.
+There is no wrapper script yet; start it by hand from an OpenOCD install placed
+at `local/bin/openocd/<version>/` (`local/` is machine-local and gitignored):
+
+```sh
+local/bin/openocd/<version>/bin/openocd.exe \
+    -s local/bin/openocd/<version>/openocd/scripts -f debug/openocd.cfg
+```
+
+The image carries `gdb` (as `arm-none-eabi-gdb`), which is meant to reach that
+OpenOCD over TCP. `debug/openocd.cfg` keeps the gdb port bound to `127.0.0.1`,
+which is sufficient for the container to reach it: Docker Desktop's
+`host.docker.internal` gateway proxies into the host's loopback, so the port is
+never exposed to the network.
+
+## Layout
+
+| Path | |
+|---|---|
+| `src/` | application code |
+| `Makefile` | thin wrapper over `3rdpty/libDaisy/core/Makefile` |
+| `build.sh` | build in the `ds3-arm` Docker image |
+| `flash.sh` | flash the bootloader or the application from the host |
+| `debug/openocd.cfg` | OpenOCD configuration for Seed 3 over ST-LINK SWD |
+| `tools/docker/` | toolchain image definition |
+| `3rdpty/libDaisy` | submodule, pinned |
+| `local/` | machine-local, gitignored: host tool binaries, datasheets, notes |

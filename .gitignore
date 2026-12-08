@@ -1,0 +1,47 @@
+# IDE
+.gstack/
+.claude/
+.serena/
+.context/
+.tokensave/
+
+# private
+/\#notes/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Temporary
+tmp/
+temp/
+*.tmp
+data/
+
+# Working plans / slice tracking — visible to us, never committed
+docs/superpowers/
+
+# Machine-local, never shared: portable tool binaries, dev helpers, scratch
+local/
+
+# Daisy vendor files
+daisy/
+
+# Build output
+stldr/build/
+
+# hwtests build output
+hwtests/build/
+
+# Firmware build output
+/build/
+
+# Test media: licensed material, never committed. Copy your own in.
+/assets/

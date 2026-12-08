@@ -1,0 +1,4 @@
+[submodule "3rdpty/libDaisy"]
+	path = 3rdpty/libDaisy
+	url = https://github.com/ziggurat29/libDaisy.git
+	branch = integration
