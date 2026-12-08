@@ -48,6 +48,14 @@ the only compiler this has been built with. Without Docker the same two steps
 are `make -C 3rdpty/libDaisy` and `make`, with `arm-none-eabi-gcc` on your
 `PATH`; that route has not been tried here.
 
+The firmware currently embeds one DOSBox DRO capture and plays it in a loop.
+The capture is test media and is not in the repository (`assets/` is
+gitignored): before building, put an OPL3 `.dro` (v2.0) of your own at
+`assets/dune_sekence_opl3.dro`.
+
+The FM core in `3rdpty/fw/core` is compiled as it stands, with its default
+configuration (full OPL3); the `Makefile` lists the files it uses.
+
 The application is built for the Daisy bootloader as `APP_TYPE = BOOT_SRAM`:
 the bootloader copies it from QSPI flash into RAM and runs it there. Pass
 `APP_TYPE=BOOT_QSPI` to `build.sh` to execute in place from QSPI instead.
@@ -115,4 +123,6 @@ never exposed to the network.
 | `debug/openocd.cfg` | OpenOCD configuration for Seed 3 over ST-LINK SWD |
 | `tools/docker/` | toolchain image definition |
 | `3rdpty/libDaisy` | submodule, pinned |
+| `3rdpty/fw/core` | the FM synth core: OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol |
+| `assets/` | gitignored: test media embedded into the image |
 | `local/` | machine-local, gitignored: host tool binaries, datasheets, notes |
