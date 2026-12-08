@@ -57,11 +57,41 @@ the bootloader copies it from QSPI flash into RAM and runs it there. Pass
 
 ## Use
 
-Once the application is running, the board's USB-C port enumerates as a USB
+libDaisy's USB device is one class at a time, so what the board is on USB is
+a build choice: `./build.sh` builds the MIDI synth, `./build.sh USB=cdc` the
+serial OPL3 device. Both come out of the line outputs in stereo, and in both
+the user LED blinks slowly while a host is connected and quickly while it is
+sending.
+
+### USB MIDI (the default build)
+
+The board enumerates as a USB-MIDI device ("Daisy Seed Built In") and is a
+General MIDI synth: it plays what arrives with its built-in patches, or with
+an instrument bank (`.fmb`) sent to it over the same port. A bank is held in
+RAM, so it lasts until it is replaced, released, or the power goes.
+
+`tools/midisend.py` is a host-side test tool for it (it needs `mido` and
+`python-rtmidi`):
+
+```sh
+python tools/midisend.py identify
+python tools/midisend.py status
+python tools/midisend.py bank song.fmb
+python tools/midisend.py play song.mid
+python tools/midisend.py play --bank auto song.mid   # song.fmb beside it, if any
+python tools/midisend.py release                     # back to the built-in patches
+```
+
+Any other MIDI sender can play the board too; only banks and the two queries
+need the tool, since they travel as System Exclusive messages of the FM core's
+own (`3rdpty/fw/core/oplport`).
+
+### USB serial (`USB=cdc`)
+
+The board's USB-C port enumerates as a USB
 serial (CDC) device, and the board is an OPL3 chip listening on it: register
 writes arrive in the FM core's native OPL port protocol and come out of the
-line outputs in stereo. The user LED blinks slowly while a host is connected
-and quickly while the port is receiving.
+line outputs.
 
 `tools/oplsend.py` is a host-side test tool for the port (it needs `pyserial`):
 
@@ -144,5 +174,7 @@ never exposed to the network.
 | `tools/docker/` | toolchain image definition |
 | `3rdpty/libDaisy` | submodule, pinned |
 | `3rdpty/fw/core` | the FM synth core: OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol |
-| `tools/oplsend.py` | host-side test tool for the OPL port |
+| `3rdpty/fw/core/tools/` | the core's host tools: `.fmb` banks to and from WOPL (`wopl_fmb.py`) |
+| `tools/oplsend.py` | host-side test tool for the OPL port (`USB=cdc`) |
+| `tools/midisend.py` | host-side test tool for the MIDI port: play, send banks, query |
 | `local/` | machine-local, gitignored: host tool binaries, datasheets, notes |
