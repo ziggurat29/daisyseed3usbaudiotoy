@@ -25,6 +25,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "out_ctl.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -50,9 +52,10 @@ extern "C" {
 #define OPL_DEV_GUARD_MS 250u
 #endif
 
-/* The range OPL_CMD_VOLUME is clamped to, dB. The low end is mute. */
-#define OPL_DEV_VOL_MIN (-74)
-#define OPL_DEV_VOL_MAX 6
+/* The range OPL_CMD_VOLUME is clamped to, dB. The low end is mute. It is
+ * the board's one volume (out_ctl.h), which this command also sets. */
+#define OPL_DEV_VOL_MIN OUT_CTL_VOL_MIN
+#define OPL_DEV_VOL_MAX OUT_CTL_VOL_MAX
 
 /* Before anything else, with the output rate in Q8 Hz (Hz * 256). A fresh
  * chip, stereo, 0 dB. */

@@ -22,14 +22,15 @@ FM_CORE = 3rdpty/fw/core
 #         which is also DOSBox-X's 'oplemu=opl3duoboard')
 USB ?= midi
 
-# the chip, common to both
+# the chip, the link and the output settings, common to both
 C_SOURCES = \
 $(FM_CORE)/fmopl/fm_opl.c \
 $(FM_CORE)/fmopl/fm_env.c \
 $(FM_CORE)/fmopl/fm_op.c \
 $(FM_CORE)/fmopl/fm_tables.c \
 $(FM_CORE)/oplport/opl_link.c \
-$(FM_CORE)/stream/pkt7.c
+$(FM_CORE)/stream/pkt7.c \
+src/out_ctl.c
 
 C_INCLUDES = \
 -Isrc \

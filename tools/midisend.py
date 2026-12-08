@@ -7,6 +7,18 @@ send instrument banks, ask what is there.
     python tools/midisend.py bank BANK.fmb          send a bank; it stays until
                                                     replaced, released or power-off
     python tools/midisend.py release                back to the built-in patches
+    python tools/midisend.py set KEY=VALUE ...      the board's output settings,
+                                                    any of:
+                                                      volume=DB  -74 to 6, in
+                                                        whole dB: 0 is as
+                                                        rendered, 6 the loudest
+                                                        (it can clip), -74 mute
+                                                      mono=0|1   both outputs
+                                                        the mix
+                                                      swap=0|1   left and right
+                                                        exchanged
+                                                    they stay until power-off,
+                                                    and 'status' shows them
     python tools/midisend.py play SONG.mid [SEC]    play (SEC: stop after so long)
     python tools/midisend.py play --bank BANK.fmb SONG.mid
     python tools/midisend.py play --bank auto SONG.mid
@@ -34,7 +46,7 @@ import mido
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
-from oplsend import pack7, unpack7  # noqa: E402
+from oplsend import APP, KIND_OUT, crc16, out_settings, pack7, unpack7  # noqa: E402
 
 # the FM core's own bank tool, for what it knows about .fmb files
 sys.path.insert(0, os.path.join(_HERE, "..", "3rdpty", "fw", "core", "tools"))
@@ -47,15 +59,6 @@ KIND_BANK = 1
 CHUNK = 96          # bank bytes per DATA: 115 bytes of SysEx after the F0
 CODES = {0: "OK", 1: "E_TYPE", 2: "E_KIND", 3: "E_SIZE", 4: "E_STATE", 5: "E_SEQ",
          6: "E_LEN", 7: "E_CRC", 8: "E_SINK", 9: "E_BUSY", 10: "E_PKT", 11: "E_ARG"}
-
-
-def crc16(data, crc=0xFFFF):
-    """CRC-16/CCITT-FALSE"""
-    for b in data:
-        crc ^= b << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
 
 
 def pick(names, want, what):
@@ -112,15 +115,24 @@ class Board:
 
     def bank(self, data):
         """send a bank image; exits on any error"""
-        code, text = self.ask(BEGIN, struct.pack("<BI", KIND_BANK, len(data)))
+        self.transfer(KIND_BANK, data, "bank")
+
+    def set_out(self, data):
+        """send output settings (oplsend.out_settings); exits on any error"""
+        if ("app=" + APP) not in self.text(IDENTIFY).split():
+            sys.exit("this device does not take these settings")
+        self.transfer(KIND_OUT, data, "settings")
+
+    def transfer(self, kind, data, what):
+        code, text = self.ask(BEGIN, struct.pack("<BI", kind, len(data)))
         if code:
-            sys.exit("bank refused: %s %s" % (CODES.get(code, code), text))
+            sys.exit("%s refused: %s %s" % (what, CODES.get(code, code), text))
         for off in range(0, len(data), CHUNK):
             self.send(DATA, data[off:off + CHUNK])
             time.sleep(0.002)   # DATA is not answered: do not outrun the port
         code, text = self.ask(END, struct.pack("<H", crc16(data)), timeout=3.0)
         if code:
-            sys.exit("bank failed: %s %s" % (CODES.get(code, code), text))
+            sys.exit("%s failed: %s %s" % (what, CODES.get(code, code), text))
 
     def release(self):
         """let the bank go: a transfer begun and aborted"""
@@ -199,7 +211,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", default="Daisy", help="MIDI port name (substring)")
     ap.add_argument("--bank", metavar="auto|PATH", help="with play: the bank to send first")
-    ap.add_argument("cmd", choices=["list", "identify", "status", "bank", "release", "play", "note"])
+    ap.add_argument("cmd", choices=["list", "identify", "status", "bank", "release", "set", "play", "note"])
     ap.add_argument("args", nargs="*")
     a = ap.parse_intermixed_args()   # so --bank may follow the command
 
@@ -221,6 +233,9 @@ def main():
         elif a.cmd == "release":
             b.release()
             print("bank released: built-in patches")
+        elif a.cmd == "set":
+            b.set_out(out_settings(a.args))
+            print(b.text(STATUS))
         elif a.cmd == "play":
             song = a.args[0]
             seconds = float(a.args[1]) if len(a.args) > 1 else None

@@ -7,7 +7,16 @@
                                           all of it or its first SEC seconds
     oplsend.py COM23 silence | reset
     oplsend.py COM23 stereo 0|1
-    oplsend.py COM23 vol DB               -74 (mute) .. 6
+    oplsend.py COM23 vol DB               the same volume as 'set volume='
+    oplsend.py COM23 set KEY=VALUE ...    the board's output settings, any of:
+                                            volume=DB  -74 to 6, in whole dB:
+                                                       0 is as rendered, 6 the
+                                                       loudest (it can clip),
+                                                       -74 mute
+                                            mono=0|1   both outputs the mix
+                                            swap=0|1   left and right exchanged
+                                          they stay until power-off, and
+                                          'status' shows them
     oplsend.py COM23 write REG VAL        one register write (numbers as 0x..)
 
 It is a test tool for this firmware, written from the protocol's description in
@@ -27,7 +36,17 @@ CMD_VOLUME = 0x1811
 
 PKT_IDENTIFY = 0x01
 PKT_STATUS = 0x02
+PKT_BEGIN = 0x10
+PKT_DATA = 0x11
+PKT_END = 0x12
 PKT_REPLY = 0x80
+
+# the board's output settings (src/out_ctl.h): one application-defined
+# transfer kind, whose payload is (setting, value) byte pairs
+APP = "ds3opl"
+KIND_OUT = 128
+OUT_HELP = "volume=DB, -74 (mute) to 6; mono=0|1; swap=0|1"
+OUT_KEYS = {"volume": (1, -74, 6), "vol": (1, -74, 6), "mono": (2, 0, 1), "swap": (3, 0, 1)}
 
 
 def frame(reg, val):
@@ -50,6 +69,35 @@ def unpack7(syms):
     for i in range(0, len(syms), 8):
         msb, group = syms[i], syms[i + 1:i + 8]
         out.extend(b | (((msb >> k) & 1) << 7) for k, b in enumerate(group))
+    return bytes(out)
+
+
+def crc16(data, crc=0xFFFF):
+    """CRC-16/CCITT-FALSE"""
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def out_settings(words):
+    """KEY=VALUE words as the payload of a KIND_OUT transfer"""
+    out = bytearray()
+    for w in words:
+        key, eq, val = w.partition("=")
+        if not eq or key.lower() not in OUT_KEYS:
+            sys.exit("not a setting: %r (%s)" % (w, OUT_HELP))
+        code, lo, hi = OUT_KEYS[key.lower()]
+        try:
+            v = int(val, 0)
+        except ValueError:
+            sys.exit("not a number: %r" % w)
+        if not lo <= v <= hi:
+            sys.exit("%s is %d to %d (%s)" % (key, lo, hi, OUT_HELP))
+        out += bytes((code, v & 0xFF))
+    if not out:
+        sys.exit("set what? %s" % OUT_HELP)
     return bytes(out)
 
 
@@ -87,16 +135,35 @@ def read_reply(port, timeout=1.0):
     return None
 
 
-def ask(port, ptype, seq=1):
+def request(port, ptype, payload=b"", seq=1):
+    """(code, text) of the device's answer to one packet"""
     port.reset_input_buffer()
-    port.write(packet(ptype, seq))
+    port.write(packet(ptype, seq, payload))
     reply = read_reply(port)
     if reply is None:
         sys.exit("no reply")
     rtype, rseq, code, text = reply
     if rtype != (ptype | PKT_REPLY) or rseq != seq:
         sys.exit("unexpected reply: type=0x%02x seq=%d" % (rtype, rseq))
-    print("code=%d %s" % (code, text.strip()))
+    return code, text.strip()
+
+
+def ask(port, ptype, seq=1):
+    print("code=%d %s" % request(port, ptype, seq=seq))
+
+
+def set_out(port, words):
+    data = out_settings(words)
+    code, text = request(port, PKT_IDENTIFY)
+    if code or ("app=" + APP) not in text.split():
+        sys.exit("this device does not take these settings (%s)" % text)
+    code, text = request(port, PKT_BEGIN, struct.pack("<BI", KIND_OUT, len(data)), 2)
+    if not code:
+        port.write(packet(PKT_DATA, 3, data))
+        code, text = request(port, PKT_END, struct.pack("<H", crc16(data)), 4)
+    if code:
+        sys.exit("refused: code=%d %s" % (code, text))
+    ask(port, PKT_STATUS, 5)
 
 
 def dro_events(data):
@@ -181,6 +248,8 @@ def main(argv):
             port.write(frame(CMD_STEREO, int(args[0], 0)))
         elif cmd == "vol":
             port.write(frame(CMD_VOLUME, int(args[0], 0) & 0xFF))
+        elif cmd == "set":
+            set_out(port, args)
         elif cmd == "write":
             port.write(frame(int(args[0], 0), int(args[1], 0)))
         else:

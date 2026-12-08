@@ -35,7 +35,6 @@ static opl_link_t s_link;
 static uint32_t s_fs_q8;
 static uint32_t s_guard_frames;		/* OPL_DEV_GUARD_MS, in frames */
 static uint32_t s_quiet_frames;		/* since the last byte, saturating */
-static uint32_t s_gain_q15 = 32768u;	/* OPL_CMD_VOLUME; 32768 is 0 dB */
 
 static volatile bool s_hush;		/* main loop -> renderer */
 
@@ -93,6 +92,15 @@ static void txt_kv(txt_t *t, const char *key, uint32_t v)
 	txt_u(t, v);
 }
 
+/* the whole-output settings (out_ctl.h), as 'status' reads them back */
+static void txt_out(txt_t *t)
+{
+	txt_s(t, " vol=");
+	txt_i(t, out_ctl_volume());
+	txt_kv(t, " mono=", out_ctl_mono());
+	txt_kv(t, " swap=", out_ctl_swap());
+}
+
 static size_t txt_end(txt_t *t)
 {
 	t->p[t->n] = '\0';
@@ -135,7 +143,7 @@ static size_t identity(char *buf, size_t cap)
 	txt_i(&t, OPL_DEV_VOL_MIN);
 	txt_s(&t, "..");
 	txt_i(&t, OPL_DEV_VOL_MAX);
-	txt_s(&t, "\r\n");
+	txt_s(&t, " xfer=out app=" OUT_CTL_APP "\r\n");
 	return txt_end(&t);
 }
 
@@ -158,38 +166,22 @@ static size_t status(char *buf, size_t cap)
 	txt_kv(&t, "/", s_cost_max);
 	txt_kv(&t, "/", s_budget);
 	txt_kv(&t, " und=", s_n_underruns);
+	txt_out(&t);
 	txt_s(&t, "\r\n");
 	return txt_end(&t);
 }
 
+static const opl_link_sink_t k_sinks[] = {
+	OUT_CTL_SINK,
+};
+
 static const opl_link_ops_t k_ops = {
 	say, identity, status,
-	NULL, 0,	/* no transfer sinks yet: a BEGIN is answered E_KIND */
+	k_sinks, sizeof k_sinks / sizeof k_sinks[0],
 	NULL,		/* no 'diag' */
 };
 
 /* ---- the wire's sink: where decoded writes go ---- */
-
-/* OPL_CMD_VOLUME: dB to a Q15 gain, without libm. 6 dB is taken as a factor
- * of two (it is 6.02), so the table covers one octave in 1 dB steps and the
- * rest is a shift: 0.25 dB out at the bottom of the range, where it cannot
- * be heard. */
-static void set_volume(int db)
-{
-	static const uint16_t k_q15[6] = { 32768u, 29205u, 26029u, 23198u, 20675u, 18427u };
-	unsigned att;
-
-	if (db < OPL_DEV_VOL_MIN)
-		db = OPL_DEV_VOL_MIN;
-	if (db > OPL_DEV_VOL_MAX)
-		db = OPL_DEV_VOL_MAX;
-	if (db == OPL_DEV_VOL_MIN) {
-		s_gain_q15 = 0;		/* the bottom of the range is mute */
-		return;
-	}
-	att = (unsigned)(6 - db);	/* dB below +6: 0..79 */
-	s_gain_q15 = ((uint32_t)k_q15[att % 6u] << 1) >> (att / 6u);
-}
 
 /* One command off the port's own register page (opl_wire.h). This runs in the
  * context that owns the chip, so a command simply acts. */
@@ -200,7 +192,8 @@ static void apply_cmd(uint16_t reg, uint8_t val)
 		fm_opl_silence(&s_opl);
 		break;
 	case OPL_CMD_RESET: {
-		/* a fresh chip; stereo and volume are the port's, and stay */
+		/* a fresh chip; stereo is the port's and stays, as the output
+		 * settings do */
 		bool stereo = fm_opl_stereo_on(&s_opl);
 
 		fm_opl_init(&s_opl, s_fs_q8);
@@ -216,7 +209,7 @@ static void apply_cmd(uint16_t reg, uint8_t val)
 		}
 		break;
 	case OPL_CMD_VOLUME:
-		set_volume((int8_t)val);
+		out_ctl_set_volume((int8_t)val);
 		break;
 	default:
 		/* Unknown, or OPL_CMD_PARK: there is no console on this port to
@@ -257,7 +250,6 @@ void opl_dev_init(uint32_t fs_q8)
 
 	fm_opl_init(&s_opl, fs_q8);
 	fm_opl_stereo(&s_opl, true);
-	set_volume(0);
 
 	opl_link_init(&s_link, &k_ops);
 	opl_wire_zero(&s_wire);
@@ -330,15 +322,7 @@ void opl_dev_render(int16_t *out, unsigned n)
 			out[2u * i] = out[2u * i + 1u] = out[i];
 	}
 
-	if (s_gain_q15 != 32768u) {
-		uint32_t g = s_gain_q15;
-
-		for (unsigned i = 0; i < 2u * n; i++) {
-			int32_t v = (int32_t)(((int64_t)out[i] * (int64_t)g) >> 15);
-
-			out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-		}
-	}
+	out_ctl_apply(out, n);
 }
 
 void opl_dev_load(uint32_t cost, uint32_t budget)

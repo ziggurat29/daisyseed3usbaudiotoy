@@ -9,6 +9,7 @@
 #include "fm_synth.h"
 #include "opl_link.h"
 #include "opl_sysex.h"
+#include "out_ctl.h"
 
 /* ---- the rings ----
  *
@@ -85,6 +86,16 @@ static void txt_u(txt_t *t, uint32_t v)
 		txt_c(t, d[--k]);
 }
 
+static void txt_i(txt_t *t, int32_t v)
+{
+	if (v < 0) {
+		txt_c(t, '-');
+		txt_u(t, (uint32_t)-v);
+	} else {
+		txt_u(t, (uint32_t)v);
+	}
+}
+
 static void txt_kv(txt_t *t, const char *key, uint32_t v)
 {
 	txt_s(t, key);
@@ -95,6 +106,15 @@ static size_t txt_end(txt_t *t)
 {
 	t->p[t->n] = '\0';
 	return t->n;
+}
+
+/* the whole-output settings (out_ctl.h), as 'status' reads them back */
+static void txt_out(txt_t *t)
+{
+	txt_s(t, " vol=");
+	txt_i(t, out_ctl_volume());
+	txt_kv(t, " mono=", out_ctl_mono());
+	txt_kv(t, " swap=", out_ctl_swap());
 }
 
 static uint32_t bank_entries(void)
@@ -115,7 +135,7 @@ static size_t identity(char *buf, size_t cap)
 	txt_s(&t, " kind=device chip=");
 	txt_s(&t, FM_OPL3 ? "opl3" : "opl2");
 	txt_kv(&t, " fs=", s_fs_q8 >> 8);
-	txt_s(&t, " midi=usb xfer=bank\r\n");
+	txt_s(&t, " midi=usb xfer=bank,out app=" OUT_CTL_APP "\r\n");
 	return txt_end(&t);
 }
 
@@ -138,6 +158,7 @@ static size_t status(char *buf, size_t cap)
 	txt_kv(&t, "/", s_cost_max);
 	txt_kv(&t, "/", s_budget);
 	txt_kv(&t, " und=", s_n_underruns);
+	txt_out(&t);
 	txt_s(&t, "\r\n");
 	return txt_end(&t);
 }
@@ -191,6 +212,7 @@ static void bank_abort(void)
 
 static const opl_link_sink_t k_sinks[] = {
 	{ OPL_LINK_KIND_BANK, bank_begin, bank_feed, bank_end, bank_abort },
+	OUT_CTL_SINK,
 };
 
 static const opl_link_ops_t k_ops = {
@@ -277,6 +299,7 @@ void midi_dev_render(int16_t *out, unsigned n)
 		for (unsigned i = n; i-- > 0;)
 			out[2u * i] = out[2u * i + 1u] = out[i];
 	}
+	out_ctl_apply(out, n);
 }
 
 void midi_dev_load(uint32_t cost, uint32_t budget)

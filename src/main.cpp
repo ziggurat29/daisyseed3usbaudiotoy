@@ -42,6 +42,12 @@ static void UsbReceive(uint8_t *buf, uint32_t *len)
     opl_dev_rx(buf, *len);
 }
 
+// Above 0 dB the volume can push a sample past full scale.
+static inline float Clip(float v)
+{
+    return v > 1.f ? 1.f : v < -1.f ? -1.f : v;
+}
+
 // Audio interrupt, once per block.
 static void AudioCallback(AudioHandle::InputBuffer  in,
                           AudioHandle::OutputBuffer out,
@@ -57,10 +63,13 @@ static void AudioCallback(AudioHandle::InputBuffer  in,
         if(n > FM_BLOCK_MAX)
             n = FM_BLOCK_MAX;
         opl_dev_render(buf, (unsigned)n);
+        // the volume goes on here, in float, where turning the 16-bit
+        // samples down costs them nothing (out_ctl.h)
+        const float g = (float)out_ctl_gain_q15() * (1.f / (32768.f * 32768.f));
         for(size_t i = 0; i < n; i++)
         {
-            out[0][done + i] = (float)buf[2 * i] * (1.f / 32768.f);
-            out[1][done + i] = (float)buf[2 * i + 1] * (1.f / 32768.f);
+            out[0][done + i] = Clip((float)buf[2 * i] * g);
+            out[1][done + i] = Clip((float)buf[2 * i + 1] * g);
         }
         done += n;
     }

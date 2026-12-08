@@ -3,13 +3,15 @@
 This is a test app for the Daisy Seed 3 using libDaisy and DaisyBootloader and
 uses my existing simple FM synth core (simple == OPL3) that is really intended
 more for nifty bleeps and bloops in deeply embedded applications.  The Daisy
-Seed 3 is greatly over-provisioned for that.
+Seed 3 is greatly over-provisioned for that specific application, but this is
+still a useful test.
 
 
 ## Clone
 
-This project uses libDaisy as a submodule (my fork, on its `integration`
-branch), and libDaisy in turn has six submodules of its own (ST HAL, CMSIS,
+This project uses libDaisy as a submodule (presently my fork, on its
+`integration` branch, which has some fixes for which there are PRs not yet
+merged), and libDaisy in turn has six submodules of its own (ST HAL, CMSIS,
 CMSIS-DSP, CMSIS-Device, ST USB device library, googletest). You need all of
 them:
 
@@ -69,6 +71,7 @@ The board enumerates as a USB-MIDI device ("Daisy Seed Built In") and is a
 General MIDI synth: it plays what arrives with its built-in patches, or with
 an instrument bank (`.fmb`) sent to it over the same port. A bank is held in
 RAM, so it lasts until it is replaced, released, or the power goes.
+The bank format is bespoke; details are in the 
 
 `tools/midisend.py` is a host-side test tool for it (it needs `mido` and
 `python-rtmidi`):
@@ -80,7 +83,14 @@ python tools/midisend.py bank song.fmb
 python tools/midisend.py play song.mid
 python tools/midisend.py play --bank auto song.mid   # song.fmb beside it, if any
 python tools/midisend.py release                     # back to the built-in patches
+python tools/midisend.py set volume=-6 mono=0 swap=1 # output settings, below
 ```
+
+`set` changes the board's whole-output settings: `volume` in dB (-74, which is
+mute, to 6), `mono` (both outputs carry the mix) and `swap` (left and right
+exchanged). Name any of them. They belong to the board, not to a song: they
+stay through plays, banks and resets until power-off, and `status` shows them.
+`tools/oplsend.py COM23 set ...` does the same on the serial build.
 
 Any other MIDI sender can play the board too; only banks and the two queries
 need the tool, since they travel as System Exclusive messages of the FM core's
@@ -99,6 +109,7 @@ line outputs.
 python tools/oplsend.py COM23 identify
 python tools/oplsend.py COM23 status
 python tools/oplsend.py COM23 play song.dro     # a DOSBox DRO v2.0 capture
+python tools/oplsend.py COM23 set volume=-6     # output settings, as above
 ```
 
 The native protocol is a superset of the serial protocol DOSBox-X calls
@@ -134,6 +145,11 @@ looks for it, by either route:
   `IS25LP064A_DaisySeed3.stldr` in STM32CubeProgrammer's `ExternalLoader`
   directory. It connects under reset: with the bootloader running, a hot-plug
   connection could not erase.
+  I have a separate project
+  https://github.com/ziggurat29/daisyseed3-stldr-is25lp064a
+  which builds that (there is a binary in the 'releases' if you don't want to
+  bother building. The loader extension binary runs on the target so it's not
+  host platform dependent).
 - `./flash.sh dfu` -- over USB-C, through the Daisy bootloader. The bootloader
   listens for only about 2 s after reset, so the script resets the board through
   the ST-LINK and catches that window. With no ST-LINK, use
