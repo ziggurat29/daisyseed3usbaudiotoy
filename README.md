@@ -3,7 +3,7 @@
 This is a test app for the Daisy Seed 3 using libDaisy and DaisyBootloader and
 uses my existing simple FM synth core (simple == OPL3) that is really intended
 more for nifty bleeps and bloops in deeply embedded applications.  The Daisy
-Seed 3 is greatly overprovisioned for that.
+Seed 3 is greatly over-provisioned for that.
 
 
 ## Clone
@@ -48,17 +48,37 @@ the only compiler this has been built with. Without Docker the same two steps
 are `make -C 3rdpty/libDaisy` and `make`, with `arm-none-eabi-gcc` on your
 `PATH`; that route has not been tried here.
 
-The firmware currently embeds one DOSBox DRO capture and plays it in a loop.
-The capture is test media and is not in the repository (`assets/` is
-gitignored): before building, put an OPL3 `.dro` (v2.0) of your own at
-`assets/dune_sekence_opl3.dro`.
-
 The FM core in `3rdpty/fw/core` is compiled as it stands, with its default
 configuration (full OPL3); the `Makefile` lists the files it uses.
 
 The application is built for the Daisy bootloader as `APP_TYPE = BOOT_SRAM`:
 the bootloader copies it from QSPI flash into RAM and runs it there. Pass
 `APP_TYPE=BOOT_QSPI` to `build.sh` to execute in place from QSPI instead.
+
+## Use
+
+Once the application is running, the board's USB-C port enumerates as a USB
+serial (CDC) device, and the board is an OPL3 chip listening on it: register
+writes arrive in the FM core's native OPL port protocol and come out of the
+line outputs in stereo. The user LED blinks slowly while a host is connected
+and quickly while the port is receiving.
+
+`tools/oplsend.py` is a host-side test tool for the port (it needs `pyserial`):
+
+```sh
+python tools/oplsend.py COM23 identify
+python tools/oplsend.py COM23 status
+python tools/oplsend.py COM23 play song.dro     # a DOSBox DRO v2.0 capture
+```
+
+The native protocol is a superset of the serial protocol DOSBox-X calls
+`opl3duoboard`: the register frames are byte-for-byte the same, and the native
+protocol adds a command page (reset, silence, stereo, volume) and packets that
+are answered (identify, status) in address space those senders never use. That
+protocol is not DOSBox-X's alone (e.g. Nuke.YKT), so anything else that speaks
+it can drive the board as well (e.g. OPL3 Bank Editor).
+
+With DOSBox-X, set `oplemu=opl3duoboard` and point it at the board's COM port.
 
 ## Flash
 
@@ -124,5 +144,5 @@ never exposed to the network.
 | `tools/docker/` | toolchain image definition |
 | `3rdpty/libDaisy` | submodule, pinned |
 | `3rdpty/fw/core` | the FM synth core: OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol |
-| `assets/` | gitignored: test media embedded into the image |
+| `tools/oplsend.py` | host-side test tool for the OPL port |
 | `local/` | machine-local, gitignored: host tool binaries, datasheets, notes |

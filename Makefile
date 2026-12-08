@@ -19,24 +19,21 @@ CPP_SOURCES = \
 src/main.cpp
 
 C_SOURCES = \
-src/dro_blob.c \
+src/opl_dev.c \
 $(FM_CORE)/fmopl/fm_opl.c \
 $(FM_CORE)/fmopl/fm_env.c \
 $(FM_CORE)/fmopl/fm_op.c \
 $(FM_CORE)/fmopl/fm_tables.c \
-$(FM_CORE)/fmplay/fm_evplay.c \
-$(FM_CORE)/fmplay/fm_src.c \
-$(FM_CORE)/fmdro/fm_dro.c
+$(FM_CORE)/oplport/opl_wire.c \
+$(FM_CORE)/oplport/opl_link.c \
+$(FM_CORE)/stream/pkt7.c
 
 C_INCLUDES = \
 -Isrc \
 -I$(FM_CORE)/fmopl \
--I$(FM_CORE)/fmplay \
--I$(FM_CORE)/fmdro
+-I$(FM_CORE)/oplport \
+-I$(FM_CORE)/stream
 
 LIBDAISY_DIR = 3rdpty/libDaisy
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 include $(SYSTEM_FILES_DIR)/Makefile
-
-# .incbin is invisible to gcc's dependency output
-$(BUILD_DIR)/dro_blob.o: assets/dune_sekence_opl3.dro

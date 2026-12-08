@@ -1,33 +1,31 @@
-// ds3opl3 -- slice 2: the FM core, no USB.
+// ds3opl3 -- slice 3: an OPL3 on a USB serial port.
 //
-// Links 3rdpty/fw/core unmodified and plays an embedded DOSBox DRO capture
-// (OPL3, stereo) through the codec, looping. The user LED blinks at 1 Hz while
-// it plays and stays on if the capture could not be opened.
+// The board enumerates as a USB CDC device (libDaisy's) and listens on it for
+// the FM core's native OPL port protocol, which is also what DOSBox-X speaks
+// with 'oplemu=opl3duoboard'. Register writes are applied to the chip and
+// rendered to the codec; packets (identify, status) are answered.
 //
-// The chip is owned by the audio callback alone: it applies the capture's
-// register writes and renders, once per block. Nothing else touches it.
+// This file is the board's half: libDaisy, the three contexts, and the
+// conversions between them. The port's policy and the chip are in opl_dev.c.
+//
+//   USB interrupt    received bytes        -> opl_dev_rx()
+//   audio interrupt  decode, apply, render -> opl_dev_render()
+//   main loop        send replies, watch the bus, blink
 #include "daisy_seed.h"
 
-#include "dro_blob.h"
-#include "fm_dro.h"
 #include "fm_opl.h"
+#include "opl_dev.h"
+
+// libDaisy's UsbHandle has no way to ask whether a host is there. The USB
+// device library's own handle does, so we look at it directly: this is the
+// one place this firmware reaches past libDaisy's API.
+#include "usbd_def.h"
+extern "C" USBD_HandleTypeDef hUsbDeviceFS;
 
 using namespace daisy;
 
 static DaisySeed hw;
-
-static fm_opl_t s_opl;
-static fm_dro_t s_dro;
-static uint32_t s_fs_q8; // sample rate, Q8 Hz
-static uint32_t s_tail;  // frames rendered since the capture ended
-
-// Statistics, for a debugger to read (volatile: written in the callback).
-// Cycles are CPU cycles spent inside one audio callback.
-volatile int      g_dro_rc = 1; // fm_dro_open's result; 1: not yet opened
-volatile uint32_t g_blocks;
-volatile uint32_t g_loops;
-volatile uint32_t g_cyc_last, g_cyc_max;
-volatile uint32_t g_cyc_budget; // cycles in one block period
+static uint32_t  s_budget; // CPU cycles in one audio block period
 
 static void CycleCounterInit()
 {
@@ -37,52 +35,68 @@ static void CycleCounterInit()
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
-static void StartSong()
+// USB interrupt. libDaisy has already re-armed the endpoint, so all there is
+// to do is take the bytes.
+static void UsbReceive(uint8_t *buf, uint32_t *len)
 {
-    fm_opl_init(&s_opl, s_fs_q8);
-    fm_opl_stereo(&s_opl, true);
-    fm_dro_rewind(&s_dro);
-    s_tail = 0;
+    opl_dev_rx(buf, *len);
 }
 
+// Audio interrupt, once per block.
 static void AudioCallback(AudioHandle::InputBuffer  in,
                           AudioHandle::OutputBuffer out,
                           size_t                    size)
 {
-    static int16_t buf[2 * 256]; // interleaved L/R; the block is at most 256
+    static int16_t buf[2 * FM_BLOCK_MAX]; // interleaved L/R
     uint32_t       t0 = DWT->CYCCNT;
 
     (void)in;
-    if(g_dro_rc != FM_DRO_OK || size > 256)
+    for(size_t done = 0; done < size;)
     {
-        for(size_t i = 0; i < size; i++)
-            out[0][i] = out[1][i] = 0.f;
+        size_t n = size - done;
+        if(n > FM_BLOCK_MAX)
+            n = FM_BLOCK_MAX;
+        opl_dev_render(buf, (unsigned)n);
+        for(size_t i = 0; i < n; i++)
+        {
+            out[0][done + i] = (float)buf[2 * i] * (1.f / 32768.f);
+            out[1][done + i] = (float)buf[2 * i + 1] * (1.f / 32768.f);
+        }
+        done += n;
+    }
+    opl_dev_load(DWT->CYCCNT - t0, s_budget);
+}
+
+// Main loop: move reply bytes from the device to the host.
+//
+// A CDC transmit is asynchronous -- the buffer handed over must stay as it is
+// until the transfer completes -- and a new one is refused while the last is
+// in flight. So there are two buffers, used alternately: the one being filled
+// is never the one in flight.
+//
+// Chunks are kept one byte short of the 64-byte packet size on purpose. A
+// transfer that ends on a full packet is not finished as far as the host is
+// concerned until a zero-length packet follows, and this CDC class sends none.
+static void PumpReplies(bool connected)
+{
+    static uint8_t  buf[2][63];
+    static size_t   len;
+    static unsigned which;
+
+    if(!connected)
+    {
+        len = 0;
         return;
     }
-
-    fm_dro_render(&s_dro, &s_opl, buf, (unsigned)size);
-    for(size_t i = 0; i < size; i++)
+    if(!len)
+        len = opl_dev_tx(buf[which], sizeof buf[which]);
+    if(len
+       && hw.usb_handle.TransmitInternal(buf[which], len)
+              == UsbHandle::Result::OK)
     {
-        out[0][i] = (float)buf[2 * i] * (1.f / 32768.f);
-        out[1][i] = (float)buf[2 * i + 1] * (1.f / 32768.f);
+        len = 0;
+        which ^= 1u;
     }
-
-    // Two seconds of release tail after the last event, then start over.
-    if(fm_dro_done(&s_dro))
-    {
-        s_tail += size;
-        if(s_tail >= 2u * (s_fs_q8 >> 8))
-        {
-            StartSong();
-            g_loops = g_loops + 1;
-        }
-    }
-
-    uint32_t dt = DWT->CYCCNT - t0;
-    g_cyc_last  = dt;
-    if(dt > g_cyc_max)
-        g_cyc_max = dt;
-    g_blocks = g_blocks + 1;
 }
 
 int main(void)
@@ -90,26 +104,42 @@ int main(void)
     hw.Init();
     CycleCounterInit();
 
-    s_fs_q8      = (uint32_t)hw.AudioSampleRate() << 8;
-    g_cyc_budget = (uint32_t)((float)System::GetSysClkFreq()
-                              * (float)hw.AudioBlockSize()
-                              / hw.AudioSampleRate());
+    s_budget = (uint32_t)((float)System::GetSysClkFreq()
+                          * (float)hw.AudioBlockSize() / hw.AudioSampleRate());
 
-    int rc = fm_dro_open(&s_dro,
-                         dro_blob,
-                         (uint32_t)(dro_blob_end - dro_blob),
-                         s_fs_q8);
-    if(rc == FM_DRO_OK)
-        StartSong();
-    g_dro_rc = rc;
+    opl_dev_init((uint32_t)hw.AudioSampleRate() << 8);
 
+    hw.usb_handle.Init(UsbHandle::FS_INTERNAL);
+    hw.usb_handle.SetReceiveCallback(UsbReceive, UsbHandle::FS_INTERNAL);
     hw.StartAudio(AudioCallback);
 
-    bool led = false;
+    bool     was_connected = false;
+    uint32_t seen_rx       = 0;
+    uint32_t active_until  = 0;
+
     for(;;)
     {
-        led = (rc != FM_DRO_OK) || !led;
-        hw.SetLed(led);
-        System::Delay(500);
+        uint32_t now       = System::GetNow();
+        bool     connected = hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED;
+
+        // The host went away (unplugged, suspended): do not leave its last
+        // notes droning.
+        if(was_connected && !connected)
+            opl_dev_hush();
+        was_connected = connected;
+
+        PumpReplies(connected);
+
+        // LED: off with no host, a slow blink when idle, a fast one while
+        // the port is receiving.
+        opl_dev_stats_t st;
+        opl_dev_stats(&st);
+        if(st.rx != seen_rx)
+        {
+            seen_rx      = st.rx;
+            active_until = now + 250;
+        }
+        bool active = (int32_t)(active_until - now) > 0;
+        hw.SetLed(connected && ((now / (active ? 62u : 500u)) & 1u));
     }
 }
