@@ -12,14 +12,17 @@ using TinyUSB on the Daisy Seed 3.
 **Status:** what works today is described under [Use](#use): the FM synth
 behind USB MIDI or behind a USB serial port, one at a time, on libDaisy's own
 USB. The multi-class TinyUSB device (serial, MIDI and PCM audio at once) is
-in progress and not in the repository yet.
+in progress: `./build.sh USB=all` builds a device that enumerates as two
+serial ports and a MIDI port at once, with the synth not yet connected to
+them. See [The composite device](#the-composite-device-usball-in-progress).
 
 ## Clone
 
 This project uses libDaisy as a submodule (presently my fork, on its
 `integration` branch, which has some fixes for which there are PRs not yet
 merged), and libDaisy in turn has six submodules of its own (ST HAL, CMSIS,
-CMSIS-DSP, CMSIS-Device, ST USB device library, googletest). You need all of
+CMSIS-DSP, CMSIS-Device, ST USB device library, googletest). TinyUSB is a
+second submodule (`3rdpty/tinyusb`, at release 0.21.0). You need all of
 them:
 
 ```sh
@@ -130,6 +133,65 @@ it can drive the board as well (e.g. OPL3 Bank Editor).
 
 With DOSBox-X, set `oplemu=opl3duoboard` and point it at the board's COM port.
 
+### The composite device (`USB=all`, in progress)
+
+`./build.sh USB=all` replaces libDaisy's USB device with
+[TinyUSB](https://github.com/hathach/tinyusb), which can be several classes at
+once. So far it only enumerates: the host sees one device with
+
+| Function | Interfaces | For |
+|---|---|---|
+| serial port 1 | 0, 1 | the OPL port (nothing listens yet) |
+| serial port 2 | 2, 3 | a console: prints one line when opened |
+| MIDI in/out | 4, 5 | the MIDI synth (nothing listens yet) |
+
+Everything sent to it is accepted and discarded; the LED blinks slowly once
+the host has configured the device and quickly while bytes arrive.
+
+On Windows the two serial ports are both called "USB Serial Device (COMn)" and
+the COM numbers say nothing about which is which (here the console got the
+lower one). The interface number does: in Device Manager the port's "Device
+instance path" contains `MI_00` (OPL port) or `MI_02` (console), and pyserial
+reports it as the last number of the port's `location` (`...:x.0`, `...:x.2`).
+
+**How it is put together.** All of it is in `src/usb`, written to be read:
+
+| File | |
+|---|---|
+| `tusb_config.h` | how TinyUSB is compiled: which classes, how many, buffer sizes |
+| `usb_descriptors.c` | what the device tells the host: the interface and endpoint table, IDs, names |
+| `usb_dev.c` | the board: pins, clock, interrupt, start-up |
+
+The `Makefile` compiles TinyUSB's sources (seven files) into the application;
+there is no separate library build.
+
+**Where it meets libDaisy.** The application still uses libDaisy for
+everything else, and three things have to be kept straight (the details are
+in the comments of `usb_dev.c`):
+
+- Do not call `hw.usb_handle.Init()`, nor use what calls it for you
+  (`hw.PrintLine()` and the other USB logging, `MidiUsbHandler`). libDaisy's
+  USB device and TinyUSB both define the USB interrupt handler,
+  `OTG_FS_IRQHandler`; as long as nothing refers to libDaisy's USB code the
+  linker leaves it out, and if something does, the link fails with a
+  duplicate symbol.
+- The 48 MHz USB clock is the one libDaisy's `System::Init` sets up; TinyUSB
+  just uses it.
+- The pins (PA11/PA12, and PA9 to sense the cable's 5 V) and the interrupt
+  priority are set in `usb_dev.c`, since the libDaisy code that would do it
+  is not run.
+
+**The USB ID is a test ID.** The device identifies as `1209:000C`, one of the
+[pid.codes](https://pid.codes/1209/000C/) test IDs. It is shared by everyone
+who tests with it, is for private testing only, and must not be used on
+anything distributed, sold or manufactured.
+
+**After changing the descriptors** (adding a function, renaming one), Windows
+may keep using the layout it remembers for this ID and serial number.
+Uninstall the device first: Device Manager > View > Devices by connection,
+find "USB Composite Device" with the ports under it, Uninstall device, then
+re-plug.
+
 ## Flash
 
 Flashing runs on the host, not in the container: Docker Desktop on Windows
@@ -195,12 +257,14 @@ never exposed to the network.
 | Path | |
 |---|---|
 | `src/` | application code |
+| `src/usb/` | the composite USB device on TinyUSB (`USB=all`) |
 | `Makefile` | thin wrapper over `3rdpty/libDaisy/core/Makefile` |
 | `build.sh` | build in the `ds3-arm` Docker image |
 | `flash.sh` | flash the bootloader or the application from the host |
 | `debug/openocd.cfg` | OpenOCD configuration for Seed 3 over ST-LINK SWD |
 | `tools/docker/` | toolchain image definition |
 | `3rdpty/libDaisy` | submodule, pinned |
+| `3rdpty/tinyusb` | submodule, pinned to release 0.21.0 |
 | `3rdpty/bootloader/` | the Daisy bootloader build that `./flash.sh boot` writes |
 | `3rdpty/fw/core` | the FM synth core: OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol |
 | `3rdpty/fw/core/tools/` | the core's host tools: `.fmb` banks to and from WOPL (`wopl_fmb.py`) |

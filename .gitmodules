@@ -2,3 +2,6 @@
 	path = 3rdpty/libDaisy
 	url = https://github.com/ziggurat29/libDaisy.git
 	branch = integration
+[submodule "3rdpty/tinyusb"]
+	path = 3rdpty/tinyusb
+	url = https://github.com/hathach/tinyusb.git
