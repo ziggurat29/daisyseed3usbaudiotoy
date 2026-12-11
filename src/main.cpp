@@ -1,4 +1,4 @@
-// ds3opl3 -- slice 3: an OPL3 on a USB serial port.
+// ds3usbaudiotoy -- slice 3: an OPL3 on a USB serial port.
 //
 // The board enumerates as a USB CDC device (libDaisy's) and listens on it for
 // the FM core's native OPL port protocol, which is also what DOSBox-X speaks

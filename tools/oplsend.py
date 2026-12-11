@@ -43,7 +43,7 @@ PKT_REPLY = 0x80
 
 # the board's output settings (src/out_ctl.h): one application-defined
 # transfer kind, whose payload is (setting, value) byte pairs
-APP = "ds3opl"
+APP = "ds3usbaudiotoy"
 KIND_OUT = 128
 OUT_HELP = "volume=DB, -74 (mute) to 6; mono=0|1; swap=0|1"
 OUT_KEYS = {"volume": (1, -74, 6), "vol": (1, -74, 6), "mono": (2, 0, 1), "swap": (3, 0, 1)}

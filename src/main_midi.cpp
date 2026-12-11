@@ -1,4 +1,4 @@
-// ds3opl3 -- slice 4: a General MIDI FM synth on a USB-MIDI port.
+// ds3usbaudiotoy -- slice 4: a General MIDI FM synth on a USB-MIDI port.
 //
 // The board enumerates as a USB-MIDI device (libDaisy's) and plays what
 // arrives on it through the FM core's synth. An instrument bank (.fmb) can be

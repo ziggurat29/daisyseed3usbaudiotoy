@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build inside the ds3-arm container (tools/docker/Dockerfile).
 #
-#   ./build.sh              build the firmware -> build/ds3opl3.{elf,bin}
+#   ./build.sh              build the firmware -> build/ds3usbaudiotoy.{elf,bin}
 #   ./build.sh clean        remove build/
 #   ./build.sh libdaisy     build 3rdpty/libDaisy/build/libdaisy.a (once, and
 #                           again whenever libDaisy changes)

@@ -1,9 +1,9 @@
-# ds3opl3: OPL3 FM synth testbed for the Daisy Seed 3 (libDaisy + Daisy bootloader).
+# ds3usbaudiotoy: the Daisy Seed 3 USB Audio Toy (libDaisy + Daisy bootloader).
 #
 # Run inside the ds3-arm container -- ./build.sh does that for you.
 # libDaisy itself is built separately: ./build.sh libdaisy
 
-TARGET = ds3opl3
+TARGET = ds3usbaudiotoy
 
 # The Daisy bootloader loads the image from QSPI (0x90040000).
 #   BOOT_SRAM: copied to AXI SRAM and run from there (480 KiB limit)

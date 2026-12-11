@@ -1,11 +1,18 @@
-# daisyseed3opl3synth001
+# Daisy Seed 3 USB Audio Toy
 
-This is a test app for the Daisy Seed 3 using libDaisy and DaisyBootloader and
-uses my existing simple FM synth core (simple == OPL3) that is really intended
-more for nifty bleeps and bloops in deeply embedded applications.  The Daisy
-Seed 3 is greatly over-provisioned for that specific application, but this is
-still a useful test.
+This is a test app for the Daisy Seed 3 using libDaisy and the Daisy
+bootloader, providing FM synthesis (OPL3), MIDI, DRO streaming, and PCM audio.
 
+It uses my existing simple FM synth core (simple == OPL3) that is really
+intended more for nifty bleeps and bloops in deeply embedded applications.
+
+It's a demo toy, and is also meant to show how one can do multi-class USB
+using TinyUSB on the Daisy Seed 3.
+
+**Status:** what works today is described under [Use](#use): the FM synth
+behind USB MIDI or behind a USB serial port, one at a time, on libDaisy's own
+USB. The multi-class TinyUSB device (serial, MIDI and PCM audio at once) is
+in progress and not in the repository yet.
 
 ## Clone
 
@@ -41,7 +48,7 @@ arguments through:
 ```sh
 docker build -t ds3-arm tools/docker
 ./build.sh libdaisy        # once, and again whenever the submodule moves
-./build.sh                 # -> build/ds3opl3.{elf,hex,bin}
+./build.sh                 # -> build/ds3usbaudiotoy.{elf,hex,bin}
 ./build.sh clean
 ```
 
@@ -71,7 +78,9 @@ The board enumerates as a USB-MIDI device ("Daisy Seed Built In") and is a
 General MIDI synth: it plays what arrives with its built-in patches, or with
 an instrument bank (`.fmb`) sent to it over the same port. A bank is held in
 RAM, so it lasts until it is replaced, released, or the power goes.
-The bank format is bespoke; details are in the 
+The bank format is bespoke; details are in the header comment of
+`3rdpty/fw/core/fmmidi/fm_bank.h`, and `3rdpty/fw/core/tools/wopl_fmb.py`
+converts to and from WOPL banks.
 
 `tools/midisend.py` is a host-side test tool for it (it needs `mido` and
 `python-rtmidi`):
@@ -134,8 +143,11 @@ cannot pass USB devices through. `flash.sh` drives the host tools, which are
 | `./flash.sh dfu` | `dfu-util`; an ST-LINK only to reset the board for you |
 
 **Once per board:** `./flash.sh boot` writes the Daisy bootloader
-(`3rdpty/libDaisy/core/dsy_bootloader_v6_4-intdfu-2000ms.bin`) to the MCU's
-internal flash.
+(`3rdpty/bootloader/dsy_bootloader_v6_4-intdfu-2000ms.hex`) to the MCU's
+internal flash. That is the stock bootloader plus some stability fixes; see
+`3rdpty/bootloader/README.md`. The stock one that libDaisy ships
+(`3rdpty/libDaisy/core/dsy_bootloader_v6_4-intdfu-2000ms.bin`, written at
+`0x08000000`) works too.
 
 **The application** goes to QSPI flash at `0x90040000`, where the bootloader
 looks for it, by either route:
@@ -148,8 +160,8 @@ looks for it, by either route:
   I have a separate project
   https://github.com/ziggurat29/daisyseed3-stldr-is25lp064a
   which builds that (there is a binary in the 'releases' if you don't want to
-  bother building. The loader extension binary runs on the target so it's not
-  host platform dependent).
+  bother building). The loader extension binary runs on the target so it's not
+  host platform dependent.
 - `./flash.sh dfu` -- over USB-C, through the Daisy bootloader. The bootloader
   listens for only about 2 s after reset, so the script resets the board through
   the ST-LINK and catches that window. With no ST-LINK, use
@@ -189,8 +201,14 @@ never exposed to the network.
 | `debug/openocd.cfg` | OpenOCD configuration for Seed 3 over ST-LINK SWD |
 | `tools/docker/` | toolchain image definition |
 | `3rdpty/libDaisy` | submodule, pinned |
+| `3rdpty/bootloader/` | the Daisy bootloader build that `./flash.sh boot` writes |
 | `3rdpty/fw/core` | the FM synth core: OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol |
 | `3rdpty/fw/core/tools/` | the core's host tools: `.fmb` banks to and from WOPL (`wopl_fmb.py`) |
 | `tools/oplsend.py` | host-side test tool for the OPL port (`USB=cdc`) |
 | `tools/midisend.py` | host-side test tool for the MIDI port: play, send banks, query |
 | `local/` | machine-local, gitignored: host tool binaries, datasheets, notes |
+
+## License
+
+MIT; see `LICENSE`. The libDaisy submodule and its own submodules carry their
+own licenses.

@@ -3,8 +3,9 @@
  * a bank, the host going away) changes them, and they last until power-off.
  *
  * A host sets them with a transfer of kind OUT_CTL_KIND, the first of the
- * link's application-defined kinds (opl_link.h); 'identify' says app=ds3opl
- * so that a tool can tell whose numbering it is talking to. The payload is
+ * link's application-defined kinds (opl_link.h); 'identify' says
+ * app=ds3usbaudiotoy so that a tool can tell whose numbering it is talking
+ * to (tools/oplsend.py's APP must say the same). The payload is
  * (setting, value) byte pairs, any of them, in any order:
  *
  *   OUT_CTL_VOLUME  dB as a signed byte, OUT_CTL_VOL_MIN (mute) .. _MAX
@@ -26,7 +27,7 @@
 extern "C" {
 #endif
 
-#define OUT_CTL_APP "ds3opl"	/* identify's app= */
+#define OUT_CTL_APP "ds3usbaudiotoy"	/* identify's app= */
 #define OUT_CTL_KIND 128u	/* OPL_LINK_KIND_APP + 0 */
 
 enum {
