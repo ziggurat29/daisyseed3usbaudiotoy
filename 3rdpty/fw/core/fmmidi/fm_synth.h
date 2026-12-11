@@ -10,7 +10,7 @@
  * drums: by default through OPL rhythm mode (5 drum sounds, leaving 6
  * melodic voices), switched on by the first drum note; a bank's percussion
  * entries replace the built-in drum sounds there (fm_bank.h). Raw register access
- * stays available (s->opl) for register-dump playback.
+ * stays available (s->opl, the first chip) for register-dump playback.
  *
  * Instruments come from a bank (fm_bank_t); without one, each GM program
  * family gets one of the built-in test patches.
@@ -29,13 +29,30 @@
 extern "C" {
 #endif
 
-/* One voice per OPL channel: 9, or on an OPL3 build 18. There the synth
- * switches the chip to OPL3 (NEW) at its first note -- not at init, because a
- * register capture played through the same chip must find it an OPL2 -- and
- * a 4-op instrument takes a channel pair (0+3, 1+4, 2+5, 9+12, 10+13, 11+14:
- * the voice is the lower channel, the upper one is part of it). 2-op notes
- * prefer the channels that cannot pair (6-8, 15-17) to leave pairs free. */
-#define FM_VOICES FM_OPL_CHANNELS
+/* OPL chips the synth plays across (a build setting, default 1). Each adds
+ * FM_OPL_CHANNELS voices, one more fm_opl_t, and a chip rendered per block
+ * (summed with saturation, as a board with two chips sums their outputs, so
+ * a dense passage clips sooner than on one). Chip 0 is s->opl, the chip
+ * register-dump playback and rhythm mode use; the others are the synth's
+ * alone. Set it for the whole build (a -D), never per file: fm_synth_t's
+ * layout depends on it. */
+#ifndef FM_SYNTH_CHIPS
+#define FM_SYNTH_CHIPS 1
+#endif
+#if FM_SYNTH_CHIPS < 1 || FM_SYNTH_CHIPS > 4
+#error "FM_SYNTH_CHIPS: 1..4"
+#endif
+
+/* One voice per OPL channel of every chip: 9 a chip, or on an OPL3 build 18;
+ * voice i is channel i % FM_OPL_CHANNELS of chip i / FM_OPL_CHANNELS. A note
+ * takes a free voice on any chip before anything is stolen, and a steal picks
+ * across all chips. On an OPL3 build the synth switches every chip to OPL3
+ * (NEW) at its first note -- not at init, because a register capture played
+ * through chip 0 must find it an OPL2 -- and a 4-op instrument takes a
+ * channel pair of one chip (0+3, 1+4, 2+5, 9+12, 10+13, 11+14: the voice is
+ * the lower channel, the upper one is part of it). 2-op notes prefer the
+ * channels that cannot pair (6-8, 15-17, on every chip) to leave pairs free. */
+#define FM_VOICES (FM_SYNTH_CHIPS * FM_OPL_CHANNELS)
 #define FM_CHANNELS 16
 #define FM_DRUM_CHAN 9		/* MIDI channel 10 */
 
@@ -135,7 +152,11 @@ typedef struct {
 } fm_midi_chan_t;
 
 typedef struct {
-	fm_opl_t opl;
+	fm_opl_t opl;		/* chip 0 */
+#if FM_SYNTH_CHIPS > 1
+	fm_opl_t opl_more[FM_SYNTH_CHIPS - 1];	/* chips 1..: fm_synth_chip() */
+	int16_t mix[2 * FM_BLOCK_MAX];	/* a further chip's block, before it is summed in */
+#endif
 	fm_voice_t v[FM_VOICES];
 	fm_midi_chan_t ch[FM_CHANNELS];
 	const fm_bank_t *bank;
@@ -143,7 +164,7 @@ typedef struct {
 	uint32_t lfo, lfo_inc;	/* vibrato phase, per sample */
 	int16_t vib_q8;		/* vibrato now at full depth, Q8 semitones */
 	uint16_t steals;
-	uint8_t nvoices;	/* FM_VOICES, or 3 fewer in rhythm mode (channels 6-8 drum) */
+	uint8_t nvoices;	/* FM_VOICES, or 3 fewer in rhythm mode (chip 0's channels 6-8 drum) */
 	uint8_t drums;		/* FM_DRUMS_* */
 	uint8_t drum_tl[FM_DRUMS];	/* rhythm mode: each drum's TL byte before velocity */
 	uint8_t drum_bank;	/* rhythm mode: drums (bit FM_DRUM_*) now playing a bank patch */
@@ -184,8 +205,9 @@ void fm_synth_silence(fm_synth_t *s);	/* cut everything now */
 
 /* ---- rhythm mode ---- */
 
-/* Rhythm mode on: OPL channels 6-8 become the 5 drums (built-in sounds),
- * leaving 6 melodic voices. Off: back to 9 voices. */
+/* Rhythm mode on: chip 0's OPL channels 6-8 become the 5 drums (built-in
+ * sounds), 3 voices fewer (on one OPL2 chip, 6 melodic voices left; the
+ * other chips keep all theirs). Off: back to FM_VOICES. */
 void fm_synth_rhythm(fm_synth_t *s, bool on);
 /* hit a drum (FM_DRUM_*), velocity 1..127; no-op unless rhythm mode is on */
 void fm_synth_drum(fm_synth_t *s, unsigned drum, unsigned vel);
@@ -200,8 +222,27 @@ unsigned fm_synth_active(const fm_synth_t *s);
 unsigned fm_synth_keyed(const fm_synth_t *s);
 
 /* Render n (<= FM_BLOCK_MAX) frames, mono or stereo as fm_opl_render
- * (vibrato is updated once per call). */
+ * (vibrato is updated once per call): every chip, summed. */
 void fm_synth_render(fm_synth_t *s, int16_t *out, unsigned n);
+
+/* ---- the chips ---- */
+
+/* Chip k (0 = s->opl) for raw register access, or NULL past the last. */
+fm_opl_t *fm_synth_chip(fm_synth_t *s, unsigned k);
+/* Stereo output and the DC blocker (fm_opl_stereo / fm_opl_dc_block), on
+ * every chip: set them here, not on s->opl, or the chips disagree. */
+void fm_synth_stereo(fm_synth_t *s, bool on);
+void fm_synth_dc_block(fm_synth_t *s, bool on);
+/* samples per frame fm_synth_render produces: 1 mono, 2 stereo */
+static inline unsigned fm_synth_out_ch(const fm_synth_t *s)
+{
+	return fm_opl_out_ch(&s->opl);
+}
+/* Every chip's registers back to a fresh chip's (fm_opl_init: all zero, OPL2
+ * mode), keeping the rate, stereo and the DC blocker; the voice bookkeeping
+ * is cleared first (fm_synth_silence). For a register stream that must find
+ * a fresh chip 0: re-initialising s->opl alone would leave the others. */
+void fm_synth_chips_reset(fm_synth_t *s);
 
 /* Q8 Hz of a MIDI note (equal temperament, A4 = 440) */
 uint32_t fm_note_freq_q8(unsigned note);

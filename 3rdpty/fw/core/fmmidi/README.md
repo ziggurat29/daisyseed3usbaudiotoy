@@ -115,9 +115,28 @@ while (!fm_smf_done(&m))
 ```
 
 `fm_smf_render()` is `fm_evplay_render()` with `fm_evsynth_sink(&s)` and
-`&s->opl` -- the chip the synth plays, so a capture's raw register writes and
-the synth's own land on the same chip. If you drive `fm_evplay_render()`
-yourself, do the same.
+`&s->opl` -- the chip the synth plays (its first, if it has several), so a
+capture's raw register writes and the synth's own land on the same chip. If
+you drive `fm_evplay_render()` yourself, do the same.
+
+**More than one chip**: `-DFM_SYNTH_CHIPS=2` (for the whole build, like
+`FM_BANK_SLOTS_MAX`: `fm_synth_t`'s layout depends on it) plays MIDI across
+two chips, twice the voices (12 4-op or 36 2-op on OPL3). A note takes a free
+voice on any chip before anything is stolen; a steal picks across all of
+them. `s->opl` stays chip 0 (register streams, rhythm mode); the others are
+the synth's alone, reached with `fm_synth_chip(&s, k)`. Their outputs are
+summed with saturation, so dense music clips sooner than on one chip. Set
+what all chips must agree on through the synth, not `s->opl`:
+
+```c
+fm_synth_stereo(&s, true);          /* not fm_opl_stereo(&s->opl, ...) */
+fm_synth_dc_block(&s, true);
+if (fm_synth_out_ch(&s) == 2) ...   /* what fm_synth_render() produces */
+fm_synth_chips_reset(&s);           /* every chip fresh, not fm_opl_init(&s->opl) */
+```
+
+These work the same with one chip, so code written this way builds either
+way.
 
 **A bank**, if you want real instruments rather than the built-in test patches:
 
@@ -143,7 +162,7 @@ Rules that hold across the group:
   callbacks into the caller, no threads. `fm_synth_render()` takes up to
   `FM_BLOCK_MAX`; `fm_smf_render()` takes any count and chops it up itself.
 - **Output is `int16_t`**, `n` mono samples or `2n` interleaved left/right
-  frames once `fm_opl_stereo()` is on (OPL3 builds).
+  frames once `fm_synth_stereo()` is on (OPL3 builds).
 - **Bytes arrive through `fm_src_t`** for `fm_smf`: an in-memory image, or a
   `read(off, buf, n)` callback plus one `fm_win_t` per track.
   `fw/core/vfs/vfs_src.c` is the adapter to copy. A source handed to
@@ -181,7 +200,8 @@ data are the built-in patch table, and are the figure to watch if you are
 checking whether a build is dragging this group in by accident.
 
 RAM, host figures: `fm_synth_t` 5456 bytes with OPL3 (3024 without), of which
-the embedded `fm_opl_t` is most; `fm_smf_t` 2848 bytes, dominated by
+the embedded `fm_opl_t` is most; with `FM_SYNTH_CHIPS=2`, 10872 (6000): a
+second `fm_opl_t`, its voices, and a block buffer to sum it from; `fm_smf_t` 2848 bytes, dominated by
 `FM_SMF_MAX_TRACKS` windows; `fm_bank_store_t` 400 bytes with OPL3 (224
 without) plus a caller-sized pool of 14-byte `fm_instr_t` entries, up to
 `FM_BANK_SLOTS_MAX`.

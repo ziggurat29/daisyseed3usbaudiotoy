@@ -107,20 +107,78 @@ static const struct {
 	{ FM_DRUM_TC, 0 },	/* 81 open triangle */
 };
 
+/* chip k (k < FM_SYNTH_CHIPS) */
+static fm_opl_t *chip(fm_synth_t *s, unsigned k)
+{
+#if FM_SYNTH_CHIPS > 1
+	return k ? &s->opl_more[k - 1u] : &s->opl;
+#else
+	(void)k;
+	return &s->opl;
+#endif
+}
+
+static const fm_opl_t *chip_c(const fm_synth_t *s, unsigned k)
+{
+	return chip((fm_synth_t *)s, k);
+}
+
+/* Voice i is channel lch(i) of chip vchip(i). A 4-op pair's two channels
+ * (c, c + 3) are always on the same chip. (One chip: no division at all.) */
+static unsigned lch(unsigned i)
+{
+#if FM_SYNTH_CHIPS > 1
+	return i % FM_OPL_CHANNELS;
+#else
+	return i;
+#endif
+}
+
+static unsigned vchip(unsigned i)
+{
+#if FM_SYNTH_CHIPS > 1
+	return i / FM_OPL_CHANNELS;
+#else
+	(void)i;
+	return 0u;
+#endif
+}
+
+/* chip 0's register (rhythm mode, which only chip 0 plays) */
 static void wr(fm_synth_t *s, unsigned reg, unsigned val)
 {
 	fm_opl_write(&s->opl, (uint16_t)reg, (uint8_t)val);
 }
 
-/* a channel register (base 0xA0 / 0xB0 / 0xC0) and an operator register (base
- * 0x20 .. 0xE0, k 0 modulator, 1 carrier), in the channel's register bank */
-static unsigned ch_reg(unsigned base, unsigned c)
+/* a register of voice i's chip, written / read */
+static void vwr(fm_synth_t *s, unsigned i, unsigned reg, unsigned val)
 {
+	fm_opl_write(chip(s, vchip(i)), (uint16_t)reg, (uint8_t)val);
+}
+
+static uint8_t vreg(const fm_synth_t *s, unsigned i, unsigned reg)
+{
+	return fm_opl_reg(chip_c(s, vchip(i)), (uint16_t)reg);
+}
+
+/* voice i's channel still audible */
+static bool vsounding(const fm_synth_t *s, unsigned i)
+{
+	return fm_opl_sounding(chip_c(s, vchip(i)), lch(i));
+}
+
+/* a channel register (base 0xA0 / 0xB0 / 0xC0) and an operator register (base
+ * 0x20 .. 0xE0, k 0 modulator, 1 carrier) of voice i, in its channel's
+ * register bank on its chip (write them with vwr) */
+static unsigned ch_reg(unsigned base, unsigned i)
+{
+	unsigned c = lch(i);
 	return fm_opl_chan_bank(c) + base + c % FM_OPL_CHANNELS_BANK;
 }
 
-static unsigned op_reg(unsigned base, unsigned c, unsigned k)
+static unsigned op_reg(unsigned base, unsigned i, unsigned k)
 {
+	unsigned c = lch(i);
 	return fm_opl_chan_bank(c) + base + fm_opl_slot_off(c, k);
 }
 
@@ -151,10 +209,10 @@ static bool rhythm_on(const fm_synth_t *s)
 }
 
 #if FM_OPL3
-/* 0x104 bit of the 4-op pair a channel can belong to, or -1 */
-static int pair_bit(unsigned c)
+/* 0x104 bit (on its own chip) of the 4-op pair voice i can belong to, or -1 */
+static int pair_bit(unsigned i)
 {
-	unsigned cl = c % FM_OPL_CHANNELS_BANK;
+	unsigned c = lch(i), cl = c % FM_OPL_CHANNELS_BANK;
 	return cl >= 6u ? -1 : (int)(cl % 3u + (c >= FM_OPL_CHANNELS_BANK ? 3u : 0u));
 }
 #endif
@@ -164,7 +222,7 @@ static bool pair_on(const fm_synth_t *s, unsigned c)
 {
 #if FM_OPL3
 	int b = pair_bit(c);
-	return b >= 0 && ((fm_opl_reg(&s->opl, FM_OPL_R_4OP) >> b) & 1u);
+	return b >= 0 && ((vreg(s, c, FM_OPL_R_4OP) >> b) & 1u);
 #else
 	(void)s;
 	(void)c;
@@ -178,11 +236,11 @@ static unsigned owner(const fm_synth_t *s, unsigned c)
 	return pair_on(s, c) && c % FM_OPL_CHANNELS_BANK >= 3u ? c - 3u : c;
 }
 
-/* channel c can carry a melodic voice now (the second bank needs OPL3 on;
- * rhythm mode has 6-8) */
+/* voice c can carry a melodic voice now (a chip's second bank needs OPL3
+ * on; rhythm mode has chip 0's 6-8) */
 static bool chan_usable(const fm_synth_t *s, unsigned c)
 {
-	if (c >= FM_OPL_CHANNELS_BANK && !fm_opl_opl3(&s->opl))
+	if (lch(c) >= FM_OPL_CHANNELS_BANK && !fm_opl_opl3(chip_c(s, vchip(c))))
 		return false;
 	return !(rhythm_on(s) && c >= 6u && c < FM_OPL_CHANNELS_BANK);
 }
@@ -207,8 +265,10 @@ static void chan_defaults(fm_midi_chan_t *ch)
 void fm_synth_init(fm_synth_t *s, uint32_t fs_q8)
 {
 	memset(s, 0, sizeof(*s));
-	fm_opl_init(&s->opl, fs_q8);
-	wr(s, 0x01, 0x20);	/* enable waveform select, as AdLib drivers do */
+	for (unsigned k = 0; k < FM_SYNTH_CHIPS; k++) {
+		fm_opl_init(chip(s, k), fs_q8);
+		fm_opl_write(chip(s, k), 0x01, 0x20);	/* enable waveform select, as AdLib drivers do */
+	}
 	s->nvoices = FM_VOICES;
 	s->drums = FM_DRUMS_RHYTHM;
 	s->lfo_inc = (uint32_t)(((uint64_t)FM_MOD_RATE_HZ_Q8 << 32) / fs_q8);
@@ -376,7 +436,7 @@ static void write_tls(fm_synth_t *s, unsigned c, const uint8_t *r, const uint8_t
 
 	for (unsigned j = 0; j < (r34 ? 4u : 2u); j++) {
 		unsigned tl = (j < 2u ? r : r34)[FM_P_MKSLTL + (j & 1u)];
-		wr(s, op_reg(0x40, j < 2u ? c : c + 3u, j & 1u), ((heard >> j) & 1u) ? tl_add(tl, att) : tl);
+		vwr(s, c, op_reg(0x40, j < 2u ? c : c + 3u, j & 1u), ((heard >> j) & 1u) ? tl_add(tl, att) : tl);
 	}
 }
 
@@ -384,9 +444,9 @@ static void write_tls(fm_synth_t *s, unsigned c, const uint8_t *r, const uint8_t
  * the pan of the lower one, which is the pair's) */
 static void write_c0(fm_synth_t *s, unsigned c, unsigned chan, const uint8_t *r, const uint8_t *r34)
 {
-	wr(s, ch_reg(0xC0, c), c0_byte(s, chan, r[FM_P_FBCNT]));
+	vwr(s, c, ch_reg(0xC0, c), c0_byte(s, chan, r[FM_P_FBCNT]));
 	if (r34)
-		wr(s, ch_reg(0xC0, c + 3u), c0_byte(s, chan, (r34[FM_P_FBCNT] & 0x0Fu) | (r[FM_P_FBCNT] & 0x30u)));
+		vwr(s, c, ch_reg(0xC0, c + 3u), c0_byte(s, chan, (r34[FM_P_FBCNT] & 0x0Fu) | (r[FM_P_FBCNT] & 0x30u)));
 }
 
 /* patch -> voice c's operator and C0 registers (r34: a 4-op patch's operators
@@ -397,10 +457,10 @@ static void write_patch(fm_synth_t *s, unsigned c, unsigned chan, const uint8_t 
 	for (unsigned j = 0; j < (r34 ? 4u : 2u); j++) {
 		const uint8_t *rj = j < 2u ? r : r34;
 		unsigned cj = j < 2u ? c : c + 3u, k = j & 1u;
-		wr(s, op_reg(0x20, cj, k), rj[FM_P_MCHAR + k]);
-		wr(s, op_reg(0x60, cj, k), rj[FM_P_MARDR + k]);
-		wr(s, op_reg(0x80, cj, k), rj[FM_P_MSLRR + k]);
-		wr(s, op_reg(0xE0, cj, k), rj[FM_P_MWAVE + k]);
+		vwr(s, c, op_reg(0x20, cj, k), rj[FM_P_MCHAR + k]);
+		vwr(s, c, op_reg(0x60, cj, k), rj[FM_P_MARDR + k]);
+		vwr(s, c, op_reg(0x80, cj, k), rj[FM_P_MSLRR + k]);
+		vwr(s, c, op_reg(0xE0, cj, k), rj[FM_P_MWAVE + k]);
 	}
 	write_tls(s, c, r, r34, att, flags);
 	write_c0(s, c, chan, r, r34);
@@ -417,20 +477,20 @@ static void voice_pitch(fm_synth_t *s, unsigned i, bool key)
 	if (ch->mod)
 		p += (int32_t)s->vib_q8 * ch->mod / 127;
 	fm_opl_freq_to_fnum(fm_pitch_freq_q8(p), &block, &fnum);
-	wr(s, ch_reg(0xA0, i), fnum & 0xFFu);
-	wr(s, ch_reg(0xB0, i), (key ? 0x20u : 0u) | (block << 2) | (fnum >> 8));
+	vwr(s, i, ch_reg(0xA0, i), fnum & 0xFFu);
+	vwr(s, i, ch_reg(0xB0, i), (key ? 0x20u : 0u) | (block << 2) | (fnum >> 8));
 }
 
 static bool key_is_on(const fm_synth_t *s, unsigned i)
 {
-	return (fm_opl_reg(&s->opl, (uint16_t)ch_reg(0xB0, i)) & 0x20u) != 0;
+	return (vreg(s, i, ch_reg(0xB0, i)) & 0x20u) != 0;
 }
 
 static void key_off(fm_synth_t *s, unsigned i)
 {
 	s->v[i].keyed = false;
 	s->v[i].sustained = false;
-	wr(s, ch_reg(0xB0, i), fm_opl_reg(&s->opl, (uint16_t)ch_reg(0xB0, i)) & ~0x20u);
+	vwr(s, i, ch_reg(0xB0, i), vreg(s, i, ch_reg(0xB0, i)) & ~0x20u);
 }
 
 /* steal order: released voices, then pedal-held, then held; oldest first */
@@ -442,7 +502,7 @@ static unsigned rank(const fm_voice_t *v)
 /* what taking voice i costs: 0 free, then 1 + rank */
 static unsigned cost(const fm_synth_t *s, unsigned i)
 {
-	return fm_opl_sounding(&s->opl, i) ? 1u + rank(&s->v[i]) : 0u;
+	return vsounding(s, i) ? 1u + rank(&s->v[i]) : 0u;
 }
 
 /* How much a free channel should be kept for something else, lowest first:
@@ -480,7 +540,7 @@ static unsigned pick_voice(fm_synth_t *s, unsigned chan, unsigned note, bool fou
 	 * kind of voice: retrigger it, cutting its release as a game driver
 	 * re-keying its channel does */
 	for (i = 0; i < FM_VOICES; i++)
-		if (melodic(s, i) && fm_opl_sounding(&s->opl, i) && s->v[i].chan == chan &&
+		if (melodic(s, i) && vsounding(s, i) && s->v[i].chan == chan &&
 				(s->ch[chan].mono || s->v[i].note == note) && (s->v[i].patch34 != NULL) == four &&
 				(best == FM_VOICES || (int32_t)(s->v[i].age - s->v[best].age) > 0))
 			best = i;
@@ -526,7 +586,7 @@ static unsigned pick_voice(fm_synth_t *s, unsigned chan, unsigned note, bool fou
 #if FM_OPL3
 	if (pair_on(s, best) != four) {
 		unsigned lo = owner(s, best), b = (unsigned)pair_bit(best);
-		uint8_t m = fm_opl_reg(&s->opl, FM_OPL_R_4OP);
+		uint8_t m = vreg(s, best, FM_OPL_R_4OP);	/* best's chip's pairs */
 
 		if (key_is_on(s, lo))
 			key_off(s, lo);
@@ -535,10 +595,10 @@ static unsigned pick_voice(fm_synth_t *s, unsigned chan, unsigned note, bool fou
 				key_off(s, lo + 3u);
 			s->v[lo + 3u].patch = NULL;	/* it is part of this voice now */
 			s->v[lo + 3u].patch34 = NULL;
-			wr(s, FM_OPL_R_4OP, m | (1u << b));
+			vwr(s, best, FM_OPL_R_4OP, m | (1u << b));
 		} else {
 			s->v[lo].patch34 = NULL;	/* what is left of it releases as 2-op */
-			wr(s, FM_OPL_R_4OP, m & ~(1u << b));
+			vwr(s, best, FM_OPL_R_4OP, m & ~(1u << b));
 		}
 	}
 #endif
@@ -574,8 +634,9 @@ void fm_synth_note_on(fm_synth_t *s, unsigned chan, unsigned note, unsigned vel)
 	if (key < 0 || key > 127)
 		return;
 #if FM_OPL3
-	if (!fm_opl_opl3(&s->opl))
-		wr(s, FM_OPL_R_NEW, 1u);	/* the second bank, 4-op and pan (see FM_VOICES) */
+	for (unsigned k = 0; k < FM_SYNTH_CHIPS; k++)
+		if (!fm_opl_opl3(chip(s, k)))
+			fm_opl_write(chip(s, k), FM_OPL_R_NEW, 1u);	/* second bank, 4-op, pan (see FM_VOICES) */
 #endif
 	c = pick_voice(s, chan, note, p34 != NULL);
 
@@ -617,7 +678,7 @@ void fm_synth_note_off(fm_synth_t *s, unsigned chan, unsigned note)
 /* voice i is sounding for MIDI channel chan (a melodic voice of its own) */
 static bool chan_voice(const fm_synth_t *s, unsigned i, unsigned chan)
 {
-	return melodic(s, i) && s->v[i].chan == chan && fm_opl_sounding(&s->opl, i);
+	return melodic(s, i) && s->v[i].chan == chan && vsounding(s, i);
 }
 
 static void chan_retune(fm_synth_t *s, unsigned chan)
@@ -667,7 +728,7 @@ static void chan_cut(fm_synth_t *s, unsigned chan)
 			key_off(s, i);
 			for (unsigned j = 0; j < (s->v[i].patch34 ? 4u : 2u); j++) {
 				unsigned r = op_reg(0x80, j < 2u ? i : i + 3u, j & 1u);
-				wr(s, r, fm_opl_reg(&s->opl, (uint16_t)r) | 0x0Fu);
+				vwr(s, i, r, vreg(s, i, r) | 0x0Fu);
 			}
 		}
 }
@@ -820,7 +881,8 @@ void fm_synth_all_off(fm_synth_t *s)
 
 void fm_synth_silence(fm_synth_t *s)
 {
-	fm_opl_silence(&s->opl);
+	for (unsigned k = 0; k < FM_SYNTH_CHIPS; k++)
+		fm_opl_silence(chip(s, k));
 	for (unsigned c = 0; c < FM_CHANNELS; c++)
 		s->ch[c].sustain = false;
 	for (unsigned i = 0; i < FM_VOICES; i++) {
@@ -833,7 +895,7 @@ unsigned fm_synth_active(const fm_synth_t *s)
 {
 	unsigned n = 0;
 	for (unsigned i = 0; i < FM_VOICES; i++)
-		n += fm_opl_sounding(&s->opl, i);
+		n += vsounding(s, i);
 	return n;
 }
 
@@ -853,9 +915,52 @@ void fm_synth_render(fm_synth_t *s, int16_t *out, unsigned n)
 	t = s->lfo >> 22;	/* triangle, -256..255 */
 	s->vib_q8 = (int16_t)(((t < 512u ? (int)t - 256 : 767 - (int)t) * FM_MOD_DEPTH_Q8) / 256);
 	for (unsigned i = 0; i < FM_VOICES; i++)
-		if (s->v[i].patch && s->ch[s->v[i].chan].mod && melodic(s, i) && fm_opl_sounding(&s->opl, i))
+		if (s->v[i].patch && s->ch[s->v[i].chan].mod && melodic(s, i) && vsounding(s, i))
 			voice_pitch(s, i, key_is_on(s, i));
 	fm_opl_render(&s->opl, out, n);
+#if FM_SYNTH_CHIPS > 1
+	/* the other chips, summed in with saturation (every chip renders the same
+	 * frame layout: fm_synth_stereo sets them together) */
+	unsigned m = n * fm_opl_out_ch(&s->opl);
+	for (unsigned k = 1; k < FM_SYNTH_CHIPS; k++) {
+		fm_opl_render(chip(s, k), s->mix, n);
+		for (unsigned j = 0; j < m; j++) {
+			int32_t v = (int32_t)out[j] + s->mix[j];
+			out[j] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+		}
+	}
+#endif
+}
+
+/* ---- the chips ---- */
+
+fm_opl_t *fm_synth_chip(fm_synth_t *s, unsigned k)
+{
+	return k < FM_SYNTH_CHIPS ? chip(s, k) : NULL;
+}
+
+void fm_synth_stereo(fm_synth_t *s, bool on)
+{
+	for (unsigned k = 0; k < FM_SYNTH_CHIPS; k++)
+		fm_opl_stereo(chip(s, k), on);
+}
+
+void fm_synth_dc_block(fm_synth_t *s, bool on)
+{
+	for (unsigned k = 0; k < FM_SYNTH_CHIPS; k++)
+		fm_opl_dc_block(chip(s, k), on);
+}
+
+void fm_synth_chips_reset(fm_synth_t *s)
+{
+	bool stereo = fm_opl_stereo_on(&s->opl), dc = fm_opl_dc_block_on(&s->opl);
+	uint32_t fs_q8 = s->opl.fs_q8;
+
+	fm_synth_silence(s);	/* the bookkeeping, before the registers go */
+	for (unsigned k = 0; k < FM_SYNTH_CHIPS; k++)
+		fm_opl_init(chip(s, k), fs_q8);
+	fm_synth_stereo(s, stereo);
+	fm_synth_dc_block(s, dc);
 }
 
 /* ---- rhythm mode ---- */
