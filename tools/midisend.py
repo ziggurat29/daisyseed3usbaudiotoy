@@ -6,7 +6,7 @@ send instrument banks, ask what is there.
     python tools/midisend.py status
     python tools/midisend.py bank BANK.fmb          send a bank; it stays until
                                                     replaced, released or power-off
-    python tools/midisend.py release                back to the built-in patches
+    python tools/midisend.py release                back to the default bank
     python tools/midisend.py set KEY=VALUE ...      the board's output settings,
                                                     any of:
                                                       volume=DB  -74 to 6, in
@@ -48,9 +48,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 from oplsend import APP, KIND_OUT, crc16, out_settings, pack7, unpack7  # noqa: E402
 
-# the FM core's own bank tool, for what it knows about .fmb files
-sys.path.insert(0, os.path.join(_HERE, "..", "3rdpty", "fw", "core", "tools"))
-import wopl_fmb  # noqa: E402
+import wopl_fmb  # noqa: E402  (the bank tool, for what it knows about .fmb files)
 
 SYSEX_ID = (0x7D, 0x46, 0x4D)
 IDENTIFY, STATUS, BEGIN, DATA, END, ABORT = 0x01, 0x02, 0x10, 0x11, 0x12, 0x13
@@ -232,7 +230,7 @@ def main():
             print("bank sent: %s (%d bytes)" % (os.path.basename(a.args[0]), len(data)))
         elif a.cmd == "release":
             b.release()
-            print("bank released: built-in patches")
+            print("bank released: back to the default bank")
         elif a.cmd == "set":
             b.set_out(out_settings(a.args))
             print(b.text(STATUS))
@@ -246,7 +244,7 @@ def main():
                     print("bank: %s" % os.path.basename(path))
                 else:
                     b.release()
-                    print("bank: none for this song, built-in patches")
+                    print("bank: none for this song, the default bank")
             play(b, song, seconds)
         elif a.cmd == "note":
             note = int(a.args[0]) if a.args else 60

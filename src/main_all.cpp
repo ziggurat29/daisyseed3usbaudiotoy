@@ -1,26 +1,165 @@
-// ds3usbaudiotoy, USB=all -- composite slice 1: enumerate.
+// ds3usbaudiotoy, USB=all -- composite slice 2: both synths, at once.
 //
 // The board appears to the host as one USB device with three functions at
 // once: two serial ports (the OPL port and a console) and a USB-MIDI port.
 // That is more than libDaisy's USB device can be, so this build uses
 // TinyUSB instead; src/usb is all of it (start at usb_dev.h).
 //
-// Nothing is behind the ports yet. Whatever arrives is counted and thrown
-// away, the console says hello when it is opened, and the LED shows the
-// state. The synth is connected in the next slice.
+// Behind the OPL port is the bare OPL3 of the USB=cdc build (opl_dev.c), and
+// behind the MIDI port the General MIDI synth of the USB=midi build
+// (midi_dev.c): two separate chips, each with its own port, mixed into the
+// one output. Neither knows about the other. The console only says hello.
 //
-// One context only: there is no audio interrupt in this slice, and TinyUSB's
-// interrupt does no more than queue events. Everything in this file,
-// TinyUSB's callbacks included, runs in the main loop.
+// Two contexts:
+//
+//   main loop        TinyUSB (tud_task), and every byte to and from a port:
+//                    opl_dev_rx/_tx, midi_dev_in/_out, the hushes, the LED
+//   audio interrupt  decode, apply, render and mix: opl_dev_render,
+//                    midi_dev_render
+//
+// TinyUSB's interrupt does no more than queue events for tud_task, so none
+// of this firmware's code runs in it. That is a change for the OPL port:
+// in the USB=cdc build its bytes arrive in the USB interrupt, here in the
+// main loop. Either way one context feeds opl_dev_rx, which is all it asks.
 #include "daisy_seed.h"
 
+#include "fm_opl.h"
+#include "midi_dev.h"
+#include "opl_dev.h"
+#include "out_ctl.h"
 #include "tusb.h"
 #include "usb_dev.h"
 
 using namespace daisy;
 
 static DaisySeed hw;
-static uint32_t  s_rx_bytes; // everything received on any port, for the LED
+static uint32_t  s_budget; // CPU cycles in one audio block period
+
+static void CycleCounterInit()
+{
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->LAR = 0xC5ACCE55; // Cortex-M7: unlock the DWT
+    DWT->CYCCNT = 0;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+
+// Two full-scale chips can add up to twice full scale, and above 0 dB the
+// volume can push a sample further still.
+static inline float Clip(float v)
+{
+    return v > 1.f ? 1.f : v < -1.f ? -1.f : v;
+}
+
+// Audio interrupt, once per block.
+static void AudioCallback(AudioHandle::InputBuffer  in,
+                          AudioHandle::OutputBuffer out,
+                          size_t                    size)
+{
+    static int16_t opl[2 * FM_BLOCK_MAX]; // interleaved L/R
+    static int16_t gm[2 * FM_BLOCK_MAX];
+    uint32_t       t0 = DWT->CYCCNT;
+
+    (void)in;
+    for(size_t done = 0; done < size;)
+    {
+        size_t n = size - done;
+        if(n > FM_BLOCK_MAX)
+            n = FM_BLOCK_MAX;
+        opl_dev_render(opl, (unsigned)n);
+        midi_dev_render(gm, (unsigned)n);
+        // The two are simply added: each is at the level it has on its
+        // own. The volume goes on here, in float, where turning the 16-bit
+        // samples down costs them nothing (out_ctl.h).
+        const float g = (float)out_ctl_gain_q15() * (1.f / (32768.f * 32768.f));
+        for(size_t i = 0; i < n; i++)
+        {
+            out[0][done + i]
+                = Clip((float)((int32_t)opl[2 * i] + gm[2 * i]) * g);
+            out[1][done + i]
+                = Clip((float)((int32_t)opl[2 * i + 1] + gm[2 * i + 1]) * g);
+        }
+        done += n;
+    }
+
+    // Both are told what the whole block cost, the other one included: what
+    // 'cyc=' and 'und=' are for is whether the board is keeping up, and it
+    // keeps up or fails as one.
+    uint32_t cost = DWT->CYCCNT - t0;
+    opl_dev_load(cost, s_budget);
+    midi_dev_load(cost, s_budget);
+}
+
+// ---- the OPL port (the first serial port) ----
+
+// Host to chip. TinyUSB has the bytes in the port's FIFO already; they are
+// moved on to the device, which queues them for the audio interrupt.
+static void OplReceive()
+{
+    uint8_t buf[64];
+
+    while(tud_cdc_n_available(USB_CDC_OPL))
+    {
+        uint32_t n = tud_cdc_n_read(USB_CDC_OPL, buf, sizeof buf);
+        opl_dev_rx(buf, n);
+    }
+}
+
+// Replies to the host. Only as much is taken from the device as TinyUSB has
+// room for, so nothing taken is ever dropped here.
+static void OplReplies()
+{
+    uint8_t  buf[64];
+    uint32_t room = tud_cdc_n_write_available(USB_CDC_OPL);
+    bool     any  = false;
+
+    while(room)
+    {
+        size_t n = opl_dev_tx(buf, room < sizeof buf ? room : sizeof buf);
+        if(!n)
+            break;
+        tud_cdc_n_write(USB_CDC_OPL, buf, (uint32_t)n);
+        room -= (uint32_t)n;
+        any = true;
+    }
+    // Written bytes wait in the port's FIFO until a full packet has
+    // gathered; flush sends what there is now.
+    if(any)
+        tud_cdc_n_write_flush(USB_CDC_OPL);
+}
+
+// ---- the MIDI port ----
+
+// USB-MIDI travels as 4-byte event packets (one MIDI message, or a piece of
+// a SysEx, each), which is exactly what the device takes and gives: nothing
+// is parsed or rebuilt here, and a SysEx can be any length.
+static void MidiReceive()
+{
+    uint8_t pkt[4];
+
+    while(tud_midi_packet_read(pkt))
+        midi_dev_in(pkt);
+}
+
+// Replies to the host. A packet TinyUSB has no room for is kept and offered
+// again the next time round.
+static void MidiReplies(bool flush)
+{
+    static uint8_t pkt[4];
+    static bool    held;
+
+    if(flush)
+        held = false;
+    for(;;)
+    {
+        if(!held && !midi_dev_out(pkt))
+            return;
+        held = !tud_midi_packet_write(pkt);
+        if(held)
+            return;
+    }
+}
+
+// ---- the console (the second serial port) ----
 
 // The console's greeting is owed from this time on (System::GetNow()
 // milliseconds); only meaningful while s_banner_due is set.
@@ -48,47 +187,45 @@ extern "C" void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
     }
 }
 
-static void ConsoleBanner(uint32_t now)
+static void Console(uint32_t now)
 {
+    uint8_t buf[64];
+
+    // Nothing is done with what is typed, but it must be read: once the
+    // port's FIFO is full the device stops accepting, and the sending
+    // program blocks.
+    while(tud_cdc_n_available(USB_CDC_CONSOLE))
+        tud_cdc_n_read(USB_CDC_CONSOLE, buf, sizeof buf);
+
     if(!s_banner_due || (int32_t)(now - s_banner_at) < 0)
         return;
     s_banner_due = false;
 
     tud_cdc_n_write_str(USB_CDC_CONSOLE,
                         "Daisy Seed 3 USB Audio Toy -- console\r\n");
-    // Written bytes wait in the port's FIFO until a full packet has
-    // gathered; flush sends what there is now.
     tud_cdc_n_write_flush(USB_CDC_CONSOLE);
-}
-
-// Take whatever the host sent and drop it. The ports must be read even with
-// nothing to do with the data: once a port's FIFO is full the device stops
-// accepting, and the sending program blocks.
-static void DrainPorts()
-{
-    uint8_t buf[64];
-
-    for(uint8_t itf = 0; itf < CFG_TUD_CDC; itf++)
-    {
-        while(tud_cdc_n_available(itf))
-            s_rx_bytes += tud_cdc_n_read(itf, buf, sizeof buf);
-    }
-
-    // USB-MIDI travels as 4-byte packets (one MIDI message, or a piece of a
-    // SysEx, each).
-    while(tud_midi_packet_read(buf))
-        s_rx_bytes += 4;
 }
 
 int main(void)
 {
     hw.Init();
+    CycleCounterInit();
+
+    s_budget = (uint32_t)((float)System::GetSysClkFreq()
+                          * (float)hw.AudioBlockSize() / hw.AudioSampleRate());
+
+    opl_dev_init((uint32_t)hw.AudioSampleRate() << 8);
+    midi_dev_init((uint32_t)hw.AudioSampleRate() << 8);
 
     // Not hw.usb_handle.Init(): that is libDaisy's device, and it must stay
     // out of this build (see usb_dev.c).
     usb_dev_init();
+    hw.StartAudio(AudioCallback);
 
-    uint32_t seen_rx      = 0;
+    bool     was_ready    = false;
+    bool     was_open     = false;
+    uint32_t seen_opl     = 0;
+    uint32_t seen_midi    = 0;
     uint32_t active_until = 0;
 
     for(;;)
@@ -98,15 +235,43 @@ int main(void)
         // at once when there is nothing to do.
         tud_task();
 
-        DrainPorts();
+        uint32_t now = System::GetNow();
+
+        // Whoever was playing has gone: do not leave the last notes
+        // droning. For MIDI that can only be the host itself going
+        // (unplugged, suspended). A serial port says more: the host drops
+        // DTR when the program that had the port closes it, and "connected"
+        // is DTR on a live bus. Data is taken with or without DTR -- not
+        // every program raises it -- so this only ever adds a hush.
+        bool ready = tud_ready();
+        bool open  = tud_cdc_n_connected(USB_CDC_OPL);
+        if(was_ready && !ready)
+            midi_dev_hush();
+        if(was_open && !open)
+        {
+            opl_dev_hush();
+            tud_cdc_n_write_clear(USB_CDC_OPL); // and what TinyUSB still held
+        }
+
+        OplReceive();
+        OplReplies();
+        MidiReceive();
+        MidiReplies(was_ready && !ready);
+        Console(now);
+
+        was_ready = ready;
+        was_open  = open;
 
         // LED: off until the host has configured the device, a slow blink
-        // once it has, a fast one for a moment after any byte arrives.
-        uint32_t now = System::GetNow();
-        ConsoleBanner(now);
-        if(s_rx_bytes != seen_rx)
+        // once it has, a fast one while either port is receiving.
+        opl_dev_stats_t  os;
+        midi_dev_stats_t ms;
+        opl_dev_stats(&os);
+        midi_dev_stats(&ms);
+        if(os.rx != seen_opl || ms.rx != seen_midi)
         {
-            seen_rx      = s_rx_bytes;
+            seen_opl     = os.rx;
+            seen_midi    = ms.rx;
             active_until = now + 250;
         }
         bool active = (int32_t)(active_until - now) > 0;

@@ -382,7 +382,8 @@ FM_INSTR_CARRIER_LEVEL = 0x01	# level on the carrier alone, as game drivers do
 FM_INSTR_4OP = 0x02		# the loader sets this one itself, from the entry kind
 PERC_FIRST = 35
 PERC_COUNT = 47
-FM_BANK_MAX = 128 + PERC_COUNT		# the synth's whole entry pool, a 4-op entry taking two
+FM_BANK_MAX = 128 + PERC_COUNT		# the most instruments a bank has; each takes one pool
+					# entry, a 4-op one two (FM_BANK_SLOTS_MAX, fm_synth.h)
 EXT = '.fmb'
 DEFAULT_NAME = 'default.fmb'
 
@@ -827,12 +828,13 @@ def check_lines(path, bank):
         warn.append(f'{n["detune"]} instrument(s) with a second-voice detune: ignored (no second voice)')
     if n['note_offset_out_of_range']:
         warn.append(f'{n["note_offset_out_of_range"]} note offset(s) outside a signed byte: clamped')
-    if n['fmb_pool_entries'] > FM_BANK_MAX:
-        warn.append(f'{n["fmb_pool_entries"]} entry pool slot(s) needed, the synth has '
-                    f'{FM_BANK_MAX} for all its banks together (a 4-op entry takes two): '
-                    'loading it on its own fails with FM_BANK_E_FULL')
     out.append(f'warnings: {len(warn)}')
     out += [f'warning: {w}' for w in warn]
+
+    if n['fmb_pool_entries'] > FM_BANK_MAX:
+        out.append(f'note: {n["fmb_pool_entries"]} pool entries needed (a 4-op instrument takes two); '
+                   f'a build with FM_BANK_SLOTS_MAX below that (its default without OPL3 is {FM_BANK_MAX}, '
+                   f'with OPL3 {2 * FM_BANK_MAX}) refuses the bank with FM_BANK_E_FULL')
 
     if n['opl3_only']:
         out.append(f'note: {n["opl3_only"]} patch(es) need an OPL3 (4-op, waveform 4-7 or pan bits); '

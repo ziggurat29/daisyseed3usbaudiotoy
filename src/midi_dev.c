@@ -42,7 +42,7 @@ static uint32_t s_fs_q8;
  * the two. */
 #define BANK_IMG_MAX (FM_BANK_HDR2 + FM_BANK_MAX * FM_BANK_ENTRY4)
 static fm_bank_store_t s_bank;
-static fm_instr_t s_pool[FM_BANK_MAX];
+static fm_instr_t s_pool[FM_BANK_SLOTS_MAX];
 static fm_bank_rx_t s_bank_rx;
 static bool s_bank_on;			/* the synth is playing s_bank */
 
@@ -168,14 +168,29 @@ static size_t status(char *buf, size_t cap)
  * The link runs in the renderer, as the synth does, so there is nobody to
  * hand the bank over to: BEGIN takes it out of the synth's hands, the DATA
  * packets rebuild it, and END gives it back. A transfer that fails, or is
- * aborted, leaves the synth on its built-in patches -- which is also how a
- * host lets a bank go: a BEGIN and an ABORT. */
+ * aborted, puts the default bank back -- which is also how a host lets a
+ * bank go: a BEGIN and an ABORT. */
 static void bank_let_go(void)
 {
 	fm_synth_unbank(&s_synth);
 	fm_synth_drum_mode(&s_synth, FM_DRUMS_RHYTHM);
 	s_bank_on = false;
-	fm_bank_begin(&s_bank_rx, &s_bank, s_pool, FM_BANK_MAX);
+	fm_bank_begin(&s_bank_rx, &s_bank, s_pool, FM_BANK_SLOTS_MAX);
+}
+
+/* The default bank: the one built into the image (midi_dev.h), loaded into
+ * the same store and pool a sent bank uses, by the same loader. If there is
+ * none, or it is not a bank this build can play, the synth is left on the
+ * core's few test patches. */
+static void bank_default(void)
+{
+	uint32_t len = (uint32_t)(midi_dev_bank_end - midi_dev_bank);
+
+	bank_let_go();
+	if (fm_bank_load(&s_bank, s_pool, FM_BANK_SLOTS_MAX, midi_dev_bank, len) != FM_BANK_OK)
+		return;
+	fm_bank_apply(&s_bank, &s_synth);
+	s_bank_on = true;
 }
 
 static int bank_begin(uint32_t len)
@@ -207,7 +222,7 @@ static int bank_end(void)
 
 static void bank_abort(void)
 {
-	bank_let_go();
+	bank_default();
 }
 
 static const opl_link_sink_t k_sinks[] = {
@@ -241,9 +256,14 @@ void midi_dev_init(uint32_t fs_q8)
 {
 	s_fs_q8 = fs_q8;
 	fm_synth_init(&s_synth, fs_q8);
-	fm_opl_stereo(&s_synth.opl, true);
+	/* stereo and the DC blocker are set on the synth, not on its chip:
+	 * it may have more than one (FM_SYNTH_CHIPS) */
+	fm_synth_stereo(&s_synth, true);
+	/* always on: it takes the DC some OPL waveforms leave on the output
+	 * out before it costs headroom, and cannot be heard (fm_opl.h) */
+	fm_synth_dc_block(&s_synth, true);
 	fm_midi_in_init(&s_in);
-	fm_bank_begin(&s_bank_rx, &s_bank, s_pool, FM_BANK_MAX);
+	bank_default();
 	opl_sysex_init(&k_ops, put);
 }
 
@@ -294,7 +314,7 @@ void midi_dev_render(int16_t *out, unsigned n)
 	opl_sysex_pump();	/* what of a reply did not fit before */
 
 	fm_synth_render(&s_synth, out, n);
-	if (fm_opl_out_ch(&s_synth.opl) == 1u) {
+	if (fm_synth_out_ch(&s_synth) == 1u) {
 		/* mono, n samples: spread to pairs, back to front */
 		for (unsigned i = n; i-- > 0;)
 			out[2u * i] = out[2u * i + 1u] = out[i];

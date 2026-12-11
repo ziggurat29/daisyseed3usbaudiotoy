@@ -18,6 +18,13 @@
                                           they stay until power-off, and
                                           'status' shows them
     oplsend.py COM23 write REG VAL        one register write (numbers as 0x..)
+    oplsend.py auto ...                   any of the above, on the composite
+                                          device's (USB=all) OPL port, found
+                                          for you; it says which port that is
+
+The port is whatever your system calls it (COM23, /dev/ttyACM0). 'auto' only
+knows the composite device: it looks for its USB ID and takes the first of its
+two serial ports, which is the OPL one.
 
 It is a test tool for this firmware, written from the protocol's description in
 3rdpty/fw/core/oplport (opl_wire.h, opl_link.h, ../stream/pkt7.h). Needs
@@ -28,6 +35,12 @@ import sys
 import time
 
 import serial
+import serial.tools.list_ports
+
+# the composite device (src/usb/usb_descriptors.c): its USB ID, and the
+# interface number its OPL port has there
+USB_ID = (0x1209, 0x000C)
+OPL_ITF = 0
 
 CMD_SILENCE = 0x1801
 CMD_RESET = 0x1802
@@ -229,11 +242,35 @@ def play(port, path, seconds=None):
         port.flush()
 
 
+def find_port():
+    """The composite device's OPL port, by USB ID and interface number.
+
+    The device has two serial ports and the system's names for them say
+    nothing about which is which. The interface number does, and pyserial
+    gives it as the end of the port's location: '1-5.3:1.0' on Linux,
+    '1-5.3:x.0' on Windows, the last number being the interface.
+    """
+    found = []
+    for p in serial.tools.list_ports.comports():
+        if (p.vid, p.pid) != USB_ID or not p.location:
+            continue
+        if p.location.rpartition(".")[2] == str(OPL_ITF):
+            found.append(p.device)
+    if not found:
+        sys.exit("auto: no OPL port found (no serial port of USB device %04x:%04x, "
+                 "interface %d); name the port instead" % (USB_ID + (OPL_ITF,)))
+    if len(found) > 1:
+        sys.exit("auto: more than one board (%s); name the port instead" % ", ".join(sorted(found)))
+    print("port: %s" % found[0])
+    return found[0]
+
+
 def main(argv):
     if len(argv) < 3:
         sys.exit(__doc__)
     cmd, args = argv[2], argv[3:]
-    with serial.Serial(argv[1], 115200, timeout=0.05, write_timeout=2) as port:
+    name = find_port() if argv[1].lower() == "auto" else argv[1]
+    with serial.Serial(name, 115200, timeout=0.05, write_timeout=2) as port:
         if cmd == "identify":
             ask(port, PKT_IDENTIFY)
         elif cmd == "status":

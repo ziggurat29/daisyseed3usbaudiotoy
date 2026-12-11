@@ -4,8 +4,8 @@
  * The FM core supplies the synth (fm_synth: General MIDI on an OPL3), the MIDI
  * parser (fm_midi), the bank loader (fm_bank) and the link's packets as MIDI
  * System Exclusive (opl_sysex); this is the policy around them. The board
- * plays what arrives on its USB-MIDI port, with the built-in patches or with
- * an instrument bank sent to it over the same port, and answers 'identify'
+ * plays what arrives on its USB-MIDI port, with its default bank or with an
+ * instrument bank sent to it over the same port, and answers 'identify'
  * and 'status' there.
  *
  * Nothing in here knows about the board or about libDaisy. Everything crosses
@@ -44,8 +44,16 @@ extern "C" {
 #define MIDI_DEV_TX_PKTS 128u
 #endif
 
+/* The default bank: an .fmb image (fm_bank.h) from here up to
+ * midi_dev_bank_end, which whoever builds the firmware supplies -- here
+ * banks/default.fmb, put into the image by src/default_bank.s. It is what
+ * the synth plays until a host sends a bank, and again once the host lets
+ * that one go. Nothing between the two symbols means no default bank. */
+extern const uint8_t midi_dev_bank[];
+extern const uint8_t midi_dev_bank_end[];
+
 /* Before anything else, with the output rate in Q8 Hz (Hz * 256). A fresh
- * synth, stereo, the built-in patches. */
+ * synth, stereo, the default bank. */
 void midi_dev_init(uint32_t fs_q8);
 
 /* The main loop: one USB-MIDI event packet from the host. Never blocks;
@@ -81,7 +89,7 @@ typedef struct {
 	uint32_t chan;		/* channel messages played */
 	uint32_t pkt_ok, pkt_bad;	/* the link's (opl_link.h) */
 	uint32_t banks;		/* banks taken whole */
-	uint32_t bank_entries;	/* entries in the bank in use, 0 = built-in patches */
+	uint32_t bank_entries;	/* entries in the bank in use, 0 = the core's test patches */
 	uint32_t sx_cut;	/* midi_dev_note_cut() */
 	uint32_t blocks;	/* blocks rendered */
 	uint32_t cost_last, cost_max, budget;

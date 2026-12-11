@@ -198,6 +198,7 @@ static void apply_cmd(uint16_t reg, uint8_t val)
 
 		fm_opl_init(&s_opl, s_fs_q8);
 		fm_opl_stereo(&s_opl, stereo);
+		fm_opl_dc_block(&s_opl, true);
 		break;
 	}
 	case OPL_CMD_STEREO:
@@ -250,6 +251,10 @@ void opl_dev_init(uint32_t fs_q8)
 
 	fm_opl_init(&s_opl, fs_q8);
 	fm_opl_stereo(&s_opl, true);
+	/* Always on. Some OPL waveforms put a DC level on the output, which
+	 * uses up headroom on one side; the blocker takes it out before the
+	 * 16-bit sum saturates, and cannot be heard (fm_opl.h). */
+	fm_opl_dc_block(&s_opl, true);
 
 	opl_link_init(&s_link, &k_ops);
 	opl_wire_zero(&s_wire);

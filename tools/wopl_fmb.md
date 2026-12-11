@@ -1,11 +1,13 @@
-# tools: instrument banks on the host
+# wopl_fmb.py: instrument banks on the host
 
-Python, standard library only. Nothing here talks to a device: it reads and
-writes bank files.
+Python, standard library only. It does not talk to a device: it reads and
+writes bank files. (`midisend.py` is what sends one to the board.)
 
-`wopl_fmb.py` is the whole of it, one file to copy anywhere: our `.fmb` bank
-image (FMBK, `fmmidi/fm_bank.h`), WOPL banks (OPL3BankEditor, libADLMIDI), the
-converter between the two, and a lint.
+`wopl_fmb.py` is one file to copy anywhere: our `.fmb` bank image (FMBK,
+`fmmidi/fm_bank.h`), WOPL banks (OPL3BankEditor, libADLMIDI), the converter
+between the two, and a lint. It began in the FM core's originating project and
+is this project's own copy now. The `fmmidi/` paths here and in the file are
+under `3rdpty/fw/core`.
 
 ```sh
 python wopl_fmb.py to-fmb  IN.wopl OUT.fmb [--chip=opl2|opl3] [--ref=ORIG.fmb]

@@ -11,9 +11,22 @@ TARGET = ds3usbaudiotoy
 APP_TYPE ?= BOOT_SRAM
 
 # The FM core, used exactly as it is in 3rdpty/fw/core: no file there is
-# edited, and it is configured only through its own documented macros (none
-# set here: the defaults are full OPL3).
+# edited, and it is configured only through its own documented macros. Its
+# defaults are full OPL3; the one thing set here is how many chips the MIDI
+# synth plays across.
 FM_CORE = 3rdpty/fw/core
+
+# OPL3 chips under the MIDI synth, 1 to 4 (FM_SYNTH_CHIPS, fm_synth.h). Each
+# is 18 two-operator voices, or 6 four-operator ones: with one chip, music
+# played on a four-operator bank runs out of voices and notes are cut short.
+# Each extra chip costs about 5 KB of RAM and one more chip to render.
+SYNTH_CHIPS ?= 2
+SYNTH_DEFS = -DFM_SYNTH_CHIPS=$(SYNTH_CHIPS)
+
+# The MIDI synth's default instrument bank: banks/default.fmb, copied into
+# the image as it is by this one assembly file (.incbin). To change the
+# bank, replace that file and build.
+DEFAULT_BANK_S = src/default_bank.s
 
 # What the board is on USB. libDaisy's device is one class at a time, so this
 # is a build choice until it can be all of them at once:
@@ -21,8 +34,8 @@ FM_CORE = 3rdpty/fw/core
 #   cdc:  a bare OPL3 on a USB serial port (the native OPL port protocol,
 #         which is also DOSBox-X's 'oplemu=opl3duoboard')
 #   all:  the composite device on TinyUSB instead of libDaisy's USB (src/usb).
-#         In progress: it enumerates, the synth is not connected yet.
-USB ?= midi
+#         Both of the above at once, each on its own port, mixed.
+USB ?= all
 
 # the chip, the link and the output settings, common to both
 C_SOURCES = \
@@ -51,16 +64,17 @@ $(FM_CORE)/fmmidi/fm_patches.c \
 $(FM_CORE)/oplport/opl_sysex.c
 C_INCLUDES += -I$(FM_CORE)/fmmidi
 # the two build facts the core's MIDI Identity Reply states (opl_sysex.h)
-C_DEFS = -DOPLPORT_DEVICE=1 -DOPLPORT_CHIP=3
+C_DEFS = -DOPLPORT_DEVICE=1 -DOPLPORT_CHIP=3 $(SYNTH_DEFS)
+ASM_SOURCES = $(DEFAULT_BANK_S)
 else ifeq ($(USB),cdc)
 CPP_SOURCES = src/main.cpp
 C_SOURCES += \
 src/opl_dev.c \
 $(FM_CORE)/oplport/opl_wire.c
 else ifeq ($(USB),all)
-# Composite slice 1: the device enumerates (two serial ports + MIDI) with
-# nothing behind the ports yet. The synth sources above are compiled but not
-# referenced, so the linker drops them.
+# The composite device: two serial ports + MIDI. Both of the other builds'
+# devices are in it, each behind its own port: the bare OPL3 on the first
+# serial port and the General MIDI synth on the MIDI port, mixed.
 #
 # TinyUSB is built from source, straight out of its submodule: the stack
 # core, the two classes used, and the port for the STM32's USB core (dwc2).
@@ -68,6 +82,14 @@ else ifeq ($(USB),all)
 TINYUSB = 3rdpty/tinyusb/src
 CPP_SOURCES = src/main_all.cpp
 C_SOURCES += \
+src/opl_dev.c \
+$(FM_CORE)/oplport/opl_wire.c \
+src/midi_dev.c \
+$(FM_CORE)/fmmidi/fm_synth.c \
+$(FM_CORE)/fmmidi/fm_midi.c \
+$(FM_CORE)/fmmidi/fm_bank.c \
+$(FM_CORE)/fmmidi/fm_patches.c \
+$(FM_CORE)/oplport/opl_sysex.c \
 src/usb/usb_dev.c \
 src/usb/usb_descriptors.c \
 $(TINYUSB)/tusb.c \
@@ -77,7 +99,10 @@ $(TINYUSB)/class/cdc/cdc_device.c \
 $(TINYUSB)/class/midi/midi_device.c \
 $(TINYUSB)/portable/synopsys/dwc2/dcd_dwc2.c \
 $(TINYUSB)/portable/synopsys/dwc2/dwc2_common.c
-C_INCLUDES += -Isrc/usb -I$(TINYUSB)
+C_INCLUDES += -I$(FM_CORE)/fmmidi -Isrc/usb -I$(TINYUSB)
+# the two build facts the core's MIDI Identity Reply states (opl_sysex.h)
+C_DEFS = -DOPLPORT_DEVICE=1 -DOPLPORT_CHIP=3 $(SYNTH_DEFS)
+ASM_SOURCES = $(DEFAULT_BANK_S)
 else
 $(error USB must be midi, cdc or all, not '$(USB)')
 endif
@@ -92,4 +117,16 @@ include $(SYSTEM_FILES_DIR)/Makefile
 $(BUILD_DIR)/$(TARGET).elf: $(BUILD_DIR)/usb-$(USB).stamp
 $(BUILD_DIR)/usb-$(USB).stamp: | $(BUILD_DIR)
 	rm -f $(BUILD_DIR)/usb-*.stamp
+	touch $@
+
+# The assembler reads the bank file itself, so make has to be told that the
+# object depends on it.
+$(BUILD_DIR)/default_bank.o: banks/default.fmb
+
+# The chip count changes the layout of a structure the objects share, and
+# make does not notice a changed -D: this stamp makes every object older
+# than the new choice, so all of them are compiled again.
+$(OBJECTS): $(BUILD_DIR)/chips-$(SYNTH_CHIPS).stamp
+$(BUILD_DIR)/chips-$(SYNTH_CHIPS).stamp: | $(BUILD_DIR)
+	rm -f $(BUILD_DIR)/chips-*.stamp
 	touch $@

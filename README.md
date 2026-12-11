@@ -10,11 +10,11 @@ It's a demo toy, and is also meant to show how one can do multi-class USB
 using TinyUSB on the Daisy Seed 3.
 
 **Status:** what works today is described under [Use](#use): the FM synth
-behind USB MIDI or behind a USB serial port, one at a time, on libDaisy's own
-USB. The multi-class TinyUSB device (serial, MIDI and PCM audio at once) is
-in progress: `./build.sh USB=all` builds a device that enumerates as two
-serial ports and a MIDI port at once, with the synth not yet connected to
-them. See [The composite device](#the-composite-device-usball-in-progress).
+behind USB MIDI and behind a USB serial port at once, on TinyUSB, as one
+device with two serial ports and a MIDI port (see
+[The composite device](#the-composite-device-the-default-build)). Either can
+also be built alone on libDaisy's own USB. PCM audio over USB is the part
+still to come.
 
 ## Clone
 
@@ -69,21 +69,33 @@ the bootloader copies it from QSPI flash into RAM and runs it there. Pass
 
 ## Use
 
-libDaisy's USB device is one class at a time, so what the board is on USB is
-a build choice: `./build.sh` builds the MIDI synth, `./build.sh USB=cdc` the
-serial OPL3 device. Both come out of the line outputs in stereo, and in both
-the user LED blinks slowly while a host is connected and quickly while it is
-sending.
+What the board is on USB is a build choice:
 
-### USB MIDI (the default build)
+| | |
+|---|---|
+| `./build.sh` | [the composite device](#the-composite-device-the-default-build), on TinyUSB: both of the below at once |
+| `./build.sh USB=midi` | the MIDI synth alone, on libDaisy's USB |
+| `./build.sh USB=cdc` | the serial OPL3 device alone, on libDaisy's USB |
+
+libDaisy's USB device is one class at a time, which is why the last two are
+separate builds. They are described first, because the composite device is
+the two of them together. All come out of the line outputs in stereo, and in
+all the user LED blinks slowly while a host is connected and quickly while it
+is sending.
+
+### USB MIDI (`USB=midi`)
 
 The board enumerates as a USB-MIDI device ("Daisy Seed Built In") and is a
-General MIDI synth: it plays what arrives with its built-in patches, or with
-an instrument bank (`.fmb`) sent to it over the same port. A bank is held in
-RAM, so it lasts until it is replaced, released, or the power goes.
+General MIDI synth: it plays what arrives with its default instrument bank, or
+with a bank (`.fmb`) sent to it over the same port. A sent bank is held in
+RAM, so it lasts until it is replaced, released, or the power goes; then the
+default is back. The default is built into the firmware from
+`banks/default.fmb` (The Fat Man's four-operator set; see
+[`banks/README.md`](banks/README.md) for its source and licence, and for how
+to change it).
 The bank format is bespoke; details are in the header comment of
-`3rdpty/fw/core/fmmidi/fm_bank.h`, and `3rdpty/fw/core/tools/wopl_fmb.py`
-converts to and from WOPL banks.
+`3rdpty/fw/core/fmmidi/fm_bank.h`, and `tools/wopl_fmb.py` converts to and
+from WOPL banks (see [`tools/wopl_fmb.md`](tools/wopl_fmb.md)).
 
 `tools/midisend.py` is a host-side test tool for it (it needs `mido` and
 `python-rtmidi`):
@@ -94,7 +106,7 @@ python tools/midisend.py status
 python tools/midisend.py bank song.fmb
 python tools/midisend.py play song.mid
 python tools/midisend.py play --bank auto song.mid   # song.fmb beside it, if any
-python tools/midisend.py release                     # back to the built-in patches
+python tools/midisend.py release                     # back to the default bank
 python tools/midisend.py set volume=-6 mono=0 swap=1 # output settings, below
 ```
 
@@ -103,6 +115,10 @@ mute, to 6), `mono` (both outputs carry the mix) and `swap` (left and right
 exchanged). Name any of them. They belong to the board, not to a song: they
 stay through plays, banks and resets until power-off, and `status` shows them.
 `tools/oplsend.py COM23 set ...` does the same on the serial build.
+
+The synth plays across two OPL3 chips, for 36 two-operator voices or 12
+four-operator ones; with a single chip, music on a four-operator bank runs out
+of voices. `./build.sh SYNTH_CHIPS=1` (1 to 4) changes that.
 
 Any other MIDI sender can play the board too; only banks and the two queries
 need the tool, since they travel as System Exclusive messages of the FM core's
@@ -133,28 +149,59 @@ it can drive the board as well (e.g. OPL3 Bank Editor).
 
 With DOSBox-X, set `oplemu=opl3duoboard` and point it at the board's COM port.
 
-### The composite device (`USB=all`, in progress)
+### The composite device (the default build)
 
-`./build.sh USB=all` replaces libDaisy's USB device with
+`./build.sh` (or `./build.sh USB=all`) replaces libDaisy's USB device with
 [TinyUSB](https://github.com/hathach/tinyusb), which can be several classes at
-once. So far it only enumerates: the host sees one device with
+once. The host sees one device with
 
 | Function | Interfaces | For |
 |---|---|---|
-| serial port 1 | 0, 1 | the OPL port (nothing listens yet) |
+| serial port 1 | 0, 1 | the OPL port: the OPL3 of the `USB=cdc` build |
 | serial port 2 | 2, 3 | a console: prints one line when opened |
-| MIDI in/out | 4, 5 | the MIDI synth (nothing listens yet) |
+| MIDI in/out | 4, 5 | the General MIDI synth of the `USB=midi` build |
 
-Everything sent to it is accepted and discarded; the LED blinks slowly once
-the host has configured the device and quickly while bytes arrive.
+Both of the builds above are in it, unchanged and at the same time: the
+OPL3 chip behind the serial port and the synth behind the MIDI port (with its
+own chips) are separate, and are added together at the output. Everything said above about either holds here,
+and the same tools drive them:
+
+```sh
+python tools/oplsend.py auto play song.dro     # or the OPL port's name, COM24
+python tools/midisend.py play song.mid         # while that is still playing
+```
+
+`auto` finds the OPL port of this device for you (by its USB ID and interface
+number) and prints which one it is.
+
+What differs from the single builds:
+
+- The MIDI port is called "Daisy Seed 3 USB Audio Toy", not "Daisy Seed
+  Built In".
+- The output settings (`set volume=...`) are the board's, so there is one set
+  of them, whichever port it is set or read through.
+- `status` on either port reports the cost of the whole audio block, the
+  OPL port's chip and the synth's together (`cyc=`).
+- A System Exclusive message can be any length. (libDaisy's MIDI receiver
+  keeps the first 128 bytes, which is why `midisend.py` sends a bank in small
+  pieces; it still does, so that it works with both builds.)
+- Closing the serial port silences the OPL chip. The host drops the DTR line
+  when the program that had the port closes it, and the board takes that to
+  mean nobody is playing any more.
+
+The LED blinks slowly once the host has configured the device and quickly
+while either port is receiving.
 
 On Windows the two serial ports are both called "USB Serial Device (COMn)" and
 the COM numbers say nothing about which is which (here the console got the
 lower one). The interface number does: in Device Manager the port's "Device
 instance path" contains `MI_00` (OPL port) or `MI_02` (console), and pyserial
 reports it as the last number of the port's `location` (`...:x.0`, `...:x.2`).
+Or just ask: `oplsend.py COMn identify` is answered by the OPL port and times
+out on the console.
 
-**How it is put together.** All of it is in `src/usb`, written to be read:
+**How it is put together.** The USB side is all in `src/usb`, written to be
+read; `src/main_all.cpp` is where the ports meet the two synths:
 
 | File | |
 |---|---|
@@ -258,6 +305,7 @@ never exposed to the network.
 |---|---|
 | `src/` | application code |
 | `src/usb/` | the composite USB device on TinyUSB (`USB=all`) |
+| `banks/` | the MIDI synth's default instrument bank, built into the firmware |
 | `Makefile` | thin wrapper over `3rdpty/libDaisy/core/Makefile` |
 | `build.sh` | build in the `ds3-arm` Docker image |
 | `flash.sh` | flash the bootloader or the application from the host |
@@ -267,9 +315,9 @@ never exposed to the network.
 | `3rdpty/tinyusb` | submodule, pinned to release 0.21.0 |
 | `3rdpty/bootloader/` | the Daisy bootloader build that `./flash.sh boot` writes |
 | `3rdpty/fw/core` | the FM synth core: OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol |
-| `3rdpty/fw/core/tools/` | the core's host tools: `.fmb` banks to and from WOPL (`wopl_fmb.py`) |
-| `tools/oplsend.py` | host-side test tool for the OPL port (`USB=cdc`) |
+| `tools/oplsend.py` | host-side test tool for the OPL port: play, set, query |
 | `tools/midisend.py` | host-side test tool for the MIDI port: play, send banks, query |
+| `tools/wopl_fmb.py` | `.fmb` banks to and from WOPL, and a check of a bank ([`tools/wopl_fmb.md`](tools/wopl_fmb.md)) |
 | `local/` | machine-local, gitignored: host tool binaries, datasheets, notes |
 
 ## License

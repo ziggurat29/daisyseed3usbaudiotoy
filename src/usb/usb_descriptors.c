@@ -151,9 +151,11 @@ static const tusb_desc_device_t s_device = {
 // Current the device may draw from the bus, in mA. 100 is what a host
 // grants any device without question, and all a bus-powered hub has to give
 // per port, so staying at or under it keeps the board usable everywhere.
-// Measured: about 70 mA at the USB connector with this build, which starts
-// no audio and runs no synth. To be measured again once it does both; if it
-// then goes over 100, this figure has to go up with it.
+// Measured at the USB connector: about 70 mA before the audio was started
+// (the enumerate-only build), about 80 mA with it running, and the same
+// whether the synths are playing or idle. To be measured again
+// when something is added that could draw more; if it goes over 100, this
+// figure has to go up with it.
 #define USB_MAX_POWER_MA 100
 
 // TinyUSB's macros expand to the raw bytes of each function's descriptors.
