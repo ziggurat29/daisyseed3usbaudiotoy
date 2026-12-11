@@ -56,7 +56,7 @@ static int put_entry(fm_bank_store_t *st, fm_instr_t *pool, unsigned cap, const 
 		const uint8_t *e, unsigned elen)
 {
 	unsigned need;
-	uint8_t *ix;
+	fm_bank_ix_t *ix;
 	fm_instr_t *ins;
 
 	if (!(e[0] & FM_BANK_K_PERC) && e[1] < 128u)
@@ -77,7 +77,7 @@ static int put_entry(fm_bank_store_t *st, fm_instr_t *pool, unsigned cap, const 
 			else
 				st->nmel++;
 		}
-		*ix = (uint8_t)(st->used + 1u);
+		*ix = (fm_bank_ix_t)(st->used + 1u);	/* <= cap <= FM_BANK_SLOTS_MAX: fits */
 		st->used = (uint16_t)(st->used + need);
 	}
 	ins = &pool[*ix - 1u];
@@ -100,7 +100,7 @@ void fm_bank_begin(fm_bank_rx_t *rx, fm_bank_store_t *st, fm_instr_t *pool, unsi
 	memset(rx, 0, sizeof(*rx));
 	rx->st = st;
 	rx->pool = pool;
-	rx->cap = (uint16_t)(cap > FM_BANK_MAX ? FM_BANK_MAX : cap);
+	rx->cap = (uint16_t)(cap > FM_BANK_SLOTS_MAX ? FM_BANK_SLOTS_MAX : cap);
 	rx->need = FM_BANK_HDR;
 	empty(st, pool);
 }

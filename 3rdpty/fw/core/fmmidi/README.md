@@ -53,7 +53,7 @@ side of the boundary is what keeps it removed.
 - `fmopl`, for every file in the group.
 - `fmplay`, for **two files only**: `fm_smf.c` (byte sources and the event
   player) and `fm_evsynth.c` (the sink type). Measured: with only
-  `-I fmmidi -I fmopl`, `fm_synth.c`, `fm_bank.c`, `fm_midi.c`
+  `-I fw/core/fmmidi -I fw/core/fmopl`, `fm_synth.c`, `fm_bank.c`, `fm_midi.c`
   and `fm_patches.c` all compile, and `fm_smf.c` and `fm_evsynth.c` are the
   only two that fail (on `fm_src.h` and `fm_evplay.h`).
 - No `fmdro`. The two players do not know about each other.
@@ -63,7 +63,9 @@ So a consumer that wants live MIDI and nothing else can take `fm_patches.c`,
 `fm_synth.c`, `fm_midi.c` and `fm_bank.c` on top of `fmopl`, and skip `fmplay`,
 `fm_smf` and `fm_evsynth` entirely. `fm_bank.c` is on the live side because a
 bank arrives over a port or a console command as much as from a file; drop it
-too and the remaining three still link (measured).
+too and the remaining three still link (measured). That subset is the gated
+probe `tests/modules/p_fmmidi.c`, built with no `fmplay` include path at all,
+so it stays true.
 
 Build-time configuration:
 
@@ -121,9 +123,9 @@ yourself, do the same.
 
 ```c
 static fm_bank_store_t st;
-static fm_instr_t pool[FM_BANK_MAX];
+static fm_instr_t pool[FM_BANK_SLOTS_MAX];
 
-rc = fm_bank_load(&st, pool, FM_BANK_MAX, bank_image, bank_len);
+rc = fm_bank_load(&st, pool, FM_BANK_SLOTS_MAX, bank_image, bank_len);
 fm_bank_apply(&st, &s);          /* fm_synth_bank() + the drum mode its flags ask for */
 ```
 
@@ -144,7 +146,7 @@ Rules that hold across the group:
   frames once `fm_opl_stereo()` is on (OPL3 builds).
 - **Bytes arrive through `fm_src_t`** for `fm_smf`: an in-memory image, or a
   `read(off, buf, n)` callback plus one `fm_win_t` per track.
-  A source handed to
+  `fw/core/vfs/vfs_src.c` is the adapter to copy. A source handed to
   `fm_smf_open_src()` must stay valid while the song plays.
 - **Timing is frames and remainders.** `fm_smf_t` carries the
   microsecond-per-tick and tick-to-frame remainders as 64-bit values, so tempo
@@ -152,10 +154,17 @@ Rules that hold across the group:
 - **Not thread safe, by design.** One task owns the synth; queue events to it
   from anywhere else.
 
+Reference integrations, all worth reading before inventing your own:
+`host/mid_render.c` (open a `.mid`, optionally load its bank, render to WAV),
+`host/render_patches.c` (the built-in patches, no file involved),
+`fw/app/synth_task.c` (live MIDI, the file player and a bank arriving over a
+port, all on one FreeRTOS task).
+
 ## Measured code size
 
 Host x86-64, gcc 13.3, `-Os`, per translation unit (`size`, text in bytes).
-Indicative of relative weight, not ARM truth.
+Indicative of relative weight, not ARM truth; there is no `make` target for
+them -- `fw/core/README.md` gives the command.
 
 | translation unit | `FM_OPL3=1` | `FM_OPL3=0` |
 | --- | --- | --- |
@@ -173,12 +182,37 @@ checking whether a build is dragging this group in by accident.
 
 RAM, host figures: `fm_synth_t` 5456 bytes with OPL3 (3024 without), of which
 the embedded `fm_opl_t` is most; `fm_smf_t` 2848 bytes, dominated by
-`FM_SMF_MAX_TRACKS` windows; `fm_bank_store_t` 224 bytes plus a caller-sized
-pool of 14-byte `fm_instr_t` entries (up to `FM_BANK_MAX` = 175).
+`FM_SMF_MAX_TRACKS` windows; `fm_bank_store_t` 400 bytes with OPL3 (224
+without) plus a caller-sized pool of 14-byte `fm_instr_t` entries, up to
+`FM_BANK_SLOTS_MAX`.
+
+`FM_BANK_SLOTS_MAX` (a `-D` for the whole build: `fm_bank_t`'s layout
+depends on it) is the most pool entries a load uses. A bank has at most
+`FM_BANK_MAX` = 175 instruments, and a 4-op one takes two entries, so the
+default is 350 with OPL3 (any bank fits, 4,900 bytes of pool) and 175
+without (no 4-op entries). Set to 255 or less, the bank's index is one byte
+per instrument rather than two: `-DFM_BANK_SLOTS_MAX=175` on an OPL3 build
+keeps the smaller index and a 2,450-byte pool, which fits every 2-op bank but
+only half of one that is 4-op throughout (`FM_BANK_E_FULL`).
 
 ## Building it standalone
 
 ```sh
-gcc -Os -I fmmidi -I fmopl -I fmplay \
-    -c fmmidi/*.c
+gcc -Os -I fw/core/fmmidi -I fw/core/fmopl -I fw/core/fmplay \
+    -c fw/core/fmmidi/*.c
 ```
+
+`tests/modules/` holds **two** link probes for this group, because the group
+has two consumers that should not pay for each other:
+
+- `p_fmmidi.c` -- the live side (`fm_patches.c`, `fm_synth.c`, `fm_midi.c`,
+  `fm_bank.c`) over `fmopl` alone, with no `fmplay` include path. This is what
+  keeps "you can have the synth without the file player" from being an
+  aspiration.
+- `p_fmsmf.c` -- the file player (`fm_patches.c`, `fm_synth.c`,
+  `fm_evsynth.c`, `fm_smf.c`) over `fmplay` and `fmopl`, with no `fm_midi.c`
+  and no `fmdro`. A song arrives as events already parsed out of the file, not
+  as bytes off a cable, so the wire parser is not needed.
+
+`make -C host modules` builds both. They are link probes: built, never run, and
+no coverage of behaviour -- `tests/test_synth.c` is that.

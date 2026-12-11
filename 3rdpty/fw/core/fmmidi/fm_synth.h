@@ -42,6 +42,23 @@ extern "C" {
 #define FM_PERC_FIRST 35	/* GM percussion notes 35 (bass drum) .. 81 (open triangle) */
 #define FM_PERC_COUNT 47
 
+/* Pool entries a loaded bank (fm_bank.h) can use: its 128 + FM_PERC_COUNT
+ * instruments (FM_BANK_MAX) take one entry each, a 4-op one two. The default
+ * holds any one bank: twice the instruments with OPL3, just the instruments
+ * without (no 4-op entries). A build that wants the index smaller sets it
+ * lower: at 255 or less, fm_bank_ix_t is one byte, above it two. Set it for
+ * the whole build (a -D), never per file: fm_bank_t's layout depends on it. */
+#ifndef FM_BANK_SLOTS_MAX
+#define FM_BANK_SLOTS_MAX (FM_OPL3 ? 2u * (128u + FM_PERC_COUNT) : 128u + FM_PERC_COUNT)
+#endif
+#if FM_BANK_SLOTS_MAX < 1 || FM_BANK_SLOTS_MAX > 65535
+#error "FM_BANK_SLOTS_MAX: 1..65535"
+#elif FM_BANK_SLOTS_MAX > 255
+typedef uint16_t fm_bank_ix_t;	/* a sparse bank's index entry: 0, or 1 + a pool entry */
+#else
+typedef uint8_t fm_bank_ix_t;
+#endif
+
 #ifndef FM_MOD_DEPTH_Q8
 #define FM_MOD_DEPTH_Q8 128	/* vibrato at CC1 = 127: +-0.5 semitone (Q8 semitones) */
 #endif
@@ -84,8 +101,8 @@ typedef struct {
 typedef struct fm_bank {	/* tagged: synth.h forward-declares it */
 	const fm_instr_t *mel;	/* [128] GM programs, or NULL */
 	const fm_instr_t *perc;	/* [FM_PERC_COUNT] GM drum notes from FM_PERC_FIRST, or NULL */
-	const uint8_t *mel_ix;	/* sparse: [128] */
-	const uint8_t *perc_ix;	/* sparse: [FM_PERC_COUNT] */
+	const fm_bank_ix_t *mel_ix;	/* sparse: [128] */
+	const fm_bank_ix_t *perc_ix;	/* sparse: [FM_PERC_COUNT] */
 	const fm_instr_t *pool;	/* sparse: the entries */
 } fm_bank_t;
 

@@ -65,7 +65,9 @@ enum {
 	FM_BANK_E_CHIP = -5,	/* for a chip this build cannot play (or an unknown one) */
 };
 
-/* most entries a bank can have: every program and drum note */
+/* most instruments a bank can have: every program and drum note. A 4-op one
+ * takes two pool entries, so a pool holding any bank needs up to twice this:
+ * FM_BANK_SLOTS_MAX (fm_synth.h), the most a load will use. */
 #define FM_BANK_MAX (128u + FM_PERC_COUNT)
 
 /* A bank file's header, read. */
@@ -83,14 +85,15 @@ int fm_bank_header(const uint8_t *img, uint32_t len, fm_bank_hdr_t *h);
  * 0 = not a kind such a bank can have. */
 unsigned fm_bank_entry_len(const fm_bank_hdr_t *h, uint8_t kind);
 
-/* A loaded bank: its index here (~190 bytes; b is the sparse fm_bank_t), its
- * entries in a pool the caller gives (14 bytes each; a 4-op entry takes two
- * in a row, the first flagged FM_INSTR_4OP, the second holding operators 3-4),
- * so banks can share one pool sized for what they hold rather than 175
- * entries each. */
+/* A loaded bank: its index here (an fm_bank_ix_t per instrument, so 175 or
+ * 350 bytes by FM_BANK_SLOTS_MAX; b is the sparse fm_bank_t), its entries in
+ * a pool the caller gives (14 bytes each; a 4-op entry takes two in a row,
+ * the first flagged FM_INSTR_4OP, the second holding operators 3-4), so
+ * banks can share one pool sized for what they hold rather than
+ * FM_BANK_SLOTS_MAX entries each. */
 typedef struct {
-	uint8_t mel_ix[128];
-	uint8_t perc_ix[FM_PERC_COUNT];
+	fm_bank_ix_t mel_ix[128];
+	fm_bank_ix_t perc_ix[FM_PERC_COUNT];
 	fm_bank_t b;
 	uint8_t flags;
 	uint8_t chip;		/* FM_BANK_CHIP_* */
@@ -98,9 +101,10 @@ typedef struct {
 	uint16_t used;		/* pool entries used (a 4-op entry takes two) */
 } fm_bank_store_t;
 
-/* Load a bank image, its entries into pool[0..cap) (cap up to FM_BANK_MAX;
- * a repeated program / drum note replaces the earlier one). FM_BANK_OK or
- * FM_BANK_E_* (the store is then empty). */
+/* Load a bank image, its entries into pool[0..cap) (cap up to
+ * FM_BANK_SLOTS_MAX, a larger one used only that far; a repeated program /
+ * drum note replaces the earlier one). FM_BANK_OK or FM_BANK_E_* (the store
+ * is then empty). */
 int fm_bank_load(fm_bank_store_t *st, fm_instr_t *pool, unsigned cap, const uint8_t *img, uint32_t len);
 
 /* The same load with the image arriving in pieces of any size (from a port,
@@ -153,8 +157,9 @@ void fm_bank_apply(const fm_bank_store_t *st, fm_synth_t *s);
  *
  * Returns the length it wants, the NUL not counted; writes nothing at all if
  * that is n or more, so a caller checks the return before using out. One rule
- * for every consumer, on a device and on a host alike, so that no two of
- * them can disagree about which bank a song gets. */
+ * for fw/app/midi_cmds.c and host/mid_render.c (tools/midi_send.py and
+ * tools/render_game.py keep their own copy of it, held to the same table by
+ * tests/test_synth.c and tests/test_midi_send.py). */
 unsigned fm_bank_song_path(const char *song, unsigned which, char *out, unsigned n);
 
 #ifdef __cplusplus

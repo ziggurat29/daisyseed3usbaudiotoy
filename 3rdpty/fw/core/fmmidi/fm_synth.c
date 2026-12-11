@@ -258,7 +258,7 @@ static bool instr_empty(const fm_instr_t *ins)
 const fm_instr_t *fm_bank_instr(const fm_bank_t *b, bool perc, unsigned n)
 {
 	const fm_instr_t *ins = NULL;
-	const uint8_t *ix;
+	const fm_bank_ix_t *ix;
 
 	if (!b)
 		return NULL;
