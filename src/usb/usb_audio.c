@@ -130,7 +130,100 @@ void usb_audio_render(int16_t *out, unsigned n)
     }
 }
 
-// Counts what the host does to the stream and the controls (main loop only).
+// ---- the recording stream (audio interrupt) --------------------------------
+
+// Set by the host opening and closing the recording stream (main loop).
+static volatile bool s_recording;
+
+static volatile uint16_t s_rec_level;
+static volatile uint16_t s_rec_lo = 0xFFFF;
+static volatile uint16_t s_rec_hi;
+static volatile uint16_t s_rec_peak;
+static volatile uint32_t s_rec_overruns;
+static volatile uint32_t s_rec_empty;
+
+// A packet has been handed to the USB core, and TinyUSB has taken the next
+// from the FIFO. USB interrupt. A packet of no bytes is what TinyUSB sends
+// when the FIFO holds less than the smallest packet: a gap in the recording
+// (but for the first of a stream, which is always empty).
+bool tud_audio_tx_done_isr(uint8_t rhport, uint16_t n_bytes_sent, uint8_t func_id,
+                           uint8_t ep_in, uint8_t cur_alt_setting)
+{
+    (void)rhport;
+    (void)func_id;
+    (void)ep_in;
+    (void)cur_alt_setting;
+    if(n_bytes_sent == 0)
+        s_rec_empty++;
+    return true;
+}
+
+static inline int16_t ToS16(float v)
+{
+    int32_t i = (int32_t)(v * 32767.f + (v < 0.f ? -.5f : .5f));
+    return (int16_t)(i > 32767 ? 32767 : i < -32767 ? -32767 : i);
+}
+
+void usb_audio_capture(const float *left, const float *right, unsigned n)
+{
+    enum { CHUNK = 48 }; // frames converted at a time
+    int16_t  buf[CHUNK * USB_AUDIO_CHANNELS];
+    unsigned peak = 0;
+
+    if(!s_recording)
+        return;
+
+    // The mirror of usb_audio_render(): here this interrupt is the one
+    // writer and the USB interrupt the one reader, with no lock between
+    // them. This interrupt can cut in on a read; then it sees the FIFO as it
+    // was before the read, fuller than it is, which errs on the safe side.
+    tu_fifo_t *ff = tud_audio_get_ep_in_ff();
+    if(!ff)
+        return;
+
+    unsigned have = tu_fifo_count(ff);
+    s_rec_level   = (uint16_t)have;
+    if(have < s_rec_lo)
+        s_rec_lo = (uint16_t)have;
+    if(have > s_rec_hi)
+        s_rec_hi = (uint16_t)have;
+
+    // No room for the whole block: drop it, whole. (Never write into a full
+    // FIFO: TinyUSB would make room by moving the reader's place, and the
+    // reader is the other interrupt.) This only happens when the host has
+    // stopped taking packets without closing the stream.
+    if(have + n * USB_AUDIO_FRAME_BYTES > tu_fifo_depth(ff))
+    {
+        s_rec_overruns++;
+        return;
+    }
+
+    while(n)
+    {
+        unsigned c = n < CHUNK ? n : CHUNK;
+        for(unsigned i = 0; i < c; i++)
+        {
+            int16_t l = ToS16(left[i]);
+            int16_t r = ToS16(right[i]);
+            unsigned al = (unsigned)(l < 0 ? -l : l);
+            unsigned ar = (unsigned)(r < 0 ? -r : r);
+            if(al > peak)
+                peak = al;
+            if(ar > peak)
+                peak = ar;
+            buf[2 * i]     = l;
+            buf[2 * i + 1] = r;
+        }
+        tud_audio_write(buf, (uint16_t)(c * USB_AUDIO_FRAME_BYTES));
+        left += c;
+        right += c;
+        n -= c;
+    }
+    if(peak > s_rec_peak)
+        s_rec_peak = (uint16_t)peak;
+}
+
+// Counts what the host does to the streams and the controls (main loop only).
 static uint32_t s_changes;
 
 uint32_t usb_audio_changes(void)
@@ -147,9 +240,45 @@ static void StreamIs(bool open)
     s_dry       = false;
 }
 
+static void RecordingIs(bool open)
+{
+    if(s_recording != open)
+        s_changes++;
+    s_recording = open;
+}
+
+// A recording stream begins with some silence in the FIFO. Left to itself it
+// would begin empty and creep up to the level TinyUSB steers it to (half
+// full) by one frame every eleven packets, with next to nothing in hand for
+// the first second or two. The delay is the same either way once the level
+// has settled; this only gets there sooner.
+//
+// Not the whole half: the host takes its first packet a few milliseconds
+// after opening the stream (measured: three blocks pile up first), so with
+// half a FIFO of silence the level began at 1356 of 1568 bytes, too near
+// full. 2 ms is what puts the start about where it settles.
+#define REC_PREFILL_BYTES (2 * (USB_AUDIO_RATE / 1000) * USB_AUDIO_FRAME_BYTES)
+//
+// Main loop, before the audio interrupt is told the stream is open, so this
+// is the FIFO's one writer for now. The FIFO is empty: TinyUSB emptied it
+// when the stream last closed, and nothing is written while it is closed.
+static void RecordingPrefill(void)
+{
+    static const int16_t silence[48 * USB_AUDIO_CHANNELS];
+    unsigned             want = REC_PREFILL_BYTES;
+
+    while(want)
+    {
+        unsigned c = want < sizeof silence ? want : sizeof silence;
+        tud_audio_write(silence, (uint16_t)c);
+        want -= c;
+    }
+}
+
 void usb_audio_bus_gone(void)
 {
     StreamIs(false);
+    RecordingIs(false);
 }
 
 void usb_audio_stats(usb_audio_stats_t *s)
@@ -167,6 +296,17 @@ void usb_audio_stats(usb_audio_stats_t *s)
     // it to the reset: the figures are for a person to look at)
     s_lo = 0xFFFF;
     s_hi = 0;
+
+    s->rec_streaming = s_recording;
+    s->rec_level     = s_rec_level;
+    s->rec_lo        = s_rec_lo;
+    s->rec_hi        = s_rec_hi;
+    s->rec_overruns  = s_rec_overruns;
+    s->rec_empty     = s_rec_empty;
+    s->rec_peak      = s_rec_peak;
+    s_rec_lo         = 0xFFFF;
+    s_rec_hi         = 0;
+    s_rec_peak       = 0;
 }
 
 // ---- TinyUSB's callbacks (main loop, from tud_task) ------------------------
@@ -175,21 +315,39 @@ void usb_audio_stats(usb_audio_stats_t *s)
 // "alternate setting 1", the one that has the endpoints, and closes it by
 // going back to setting 0, which has none. Windows does so when a program
 // starts playing and a few seconds after the last one stops; in between it
-// sends silence.
+// sends silence. The recording interface works the same way, and the request
+// says which of the two is meant.
+#define REQ_INTERFACE(r) tu_u16_low((r)->wIndex)
+
 bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *request)
 {
+    bool open = tu_u16_low(request->wValue) != 0;
+
     (void)rhport;
-    StreamIs(tu_u16_low(request->wValue) != 0);
+    switch(REQ_INTERFACE(request))
+    {
+        case USB_AUDIO_ITF_PLAY: StreamIs(open); break;
+        case USB_AUDIO_ITF_REC:
+            if(open && !s_recording)
+                RecordingPrefill();
+            RecordingIs(open);
+            break;
+        default: break;
+    }
     return true;
 }
 
-// Called as the endpoints are closed, before the setting changes. TinyUSB
-// has emptied the FIFO by now.
+// Called as a stream's endpoints are closed, before the setting changes.
+// TinyUSB has emptied that stream's FIFO by now.
 bool tud_audio_set_itf_close_ep_cb(uint8_t rhport, tusb_control_request_t const *request)
 {
     (void)rhport;
-    (void)request;
-    StreamIs(false);
+    switch(REQ_INTERFACE(request))
+    {
+        case USB_AUDIO_ITF_PLAY: StreamIs(false); break;
+        case USB_AUDIO_ITF_REC: RecordingIs(false); break;
+        default: break;
+    }
     return true;
 }
 
@@ -197,6 +355,8 @@ bool tud_audio_set_itf_close_ep_cb(uint8_t rhport, tusb_control_request_t const 
 // arrived at. From the FIFO's level: TinyUSB watches it as packets arrive,
 // smooths it, and asks the host for a little more when it is under the
 // threshold and a little less when over. Nothing has to be measured.
+// (TinyUSB also asks whenever the recording stream opens or closes while
+// playback is open, which starts the smoothing afresh.)
 void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf,
                                   audio_feedback_params_t *param)
 {

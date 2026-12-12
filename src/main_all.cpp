@@ -1,4 +1,5 @@
-// ds3usbaudiotoy, USB=all -- composite slice 3: both synths and a sound card.
+// ds3usbaudiotoy, USB=all -- composite slice 4: both synths and a sound card
+// that plays and records.
 //
 // The board appears to the host as one USB device with four functions at
 // once: two serial ports (the OPL port and a console), a USB-MIDI port and
@@ -9,7 +10,9 @@
 // behind the MIDI port the General MIDI synth of the USB=midi build
 // (midi_dev.c): two separate chips, each with its own port. What the host
 // plays to the sound card (usb/usb_audio.c) is a third source. All three are
-// mixed into the one output, and none knows about the others. The console
+// mixed into the one output, and none knows about the others. The other way,
+// what the converter's input hears goes to the host as the sound card's
+// line input; it is not mixed with anything. The console
 // greets, and reports on the sound card when a key is pressed or the host
 // changes something about it.
 //
@@ -18,7 +21,7 @@
 //   main loop        TinyUSB (tud_task), and every byte to and from a port:
 //                    opl_dev_rx/_tx, midi_dev_in/_out, the hushes, the LED
 //   audio interrupt  decode, apply, render and mix: opl_dev_render,
-//                    midi_dev_render, usb_audio_render
+//                    midi_dev_render, usb_audio_render; usb_audio_capture
 //
 // TinyUSB's interrupt does no more than queue events for tud_task, so none
 // of this firmware's code runs in it. That is a change for the OPL port:
@@ -66,7 +69,9 @@ static void AudioCallback(AudioHandle::InputBuffer  in,
     static int16_t pcm[2 * FM_BLOCK_MAX];
     uint32_t       t0 = DWT->CYCCNT;
 
-    (void)in;
+    // The input goes to the host as it comes, untouched by anything below.
+    usb_audio_capture(in[0], in[1], (unsigned)size);
+
     for(size_t done = 0; done < size;)
     {
         size_t n = size - done;
@@ -228,10 +233,13 @@ struct Line
     }
 };
 
-// One line about the sound card: is the host streaming, is it being played,
-// how full the FIFO is (and the least and most it has been since the last
-// line, of its size), how many packets were seen not to arrive (usb_dev.c),
-// and what the host's volume control says.
+// Two lines about the sound card. Playing: is the host streaming, is it being
+// played, how full the FIFO is (and the least and most it has been since the
+// last line, of its size), how many packets were seen not to arrive
+// (usb_dev.c), and what the host's volume control says. Recording: is the
+// host streaming, the FIFO likewise, blocks dropped for want of room,
+// packets sent empty for want of samples, and the largest sample sent since
+// the last line (32767 is full scale).
 static void ConsoleStatus()
 {
     usb_audio_stats_t s;
@@ -267,6 +275,29 @@ static void ConsoleStatus()
     t.Num(s.mute);
     t.Str("\r\n");
     tud_cdc_n_write(USB_CDC_CONSOLE, t.text, (uint32_t)t.len);
+
+    Line r;
+    r.Str("rec: stream=");
+    r.Num(s.rec_streaming);
+    r.Str(" fifo=");
+    r.Num(s.rec_level);
+    if(s.rec_lo <= s.rec_hi)
+    {
+        r.Str(" lo=");
+        r.Num(s.rec_lo);
+        r.Str(" hi=");
+        r.Num(s.rec_hi);
+    }
+    r.Str(" over=");
+    r.Num((int32_t)s.rec_overruns);
+    r.Str(" empty=");
+    r.Num((int32_t)s.rec_empty);
+    r.Str(" size=");
+    r.Num(CFG_TUD_AUDIO_FUNC_1_EP_IN_SW_BUF_SZ);
+    r.Str(" peak=");
+    r.Num(s.rec_peak);
+    r.Str("\r\n");
+    tud_cdc_n_write(USB_CDC_CONSOLE, r.text, (uint32_t)r.len);
     tud_cdc_n_write_flush(USB_CDC_CONSOLE);
 }
 
@@ -282,7 +313,7 @@ static void Console(uint32_t now)
     while(tud_cdc_n_available(USB_CDC_CONSOLE))
         key |= tud_cdc_n_read(USB_CDC_CONSOLE, buf, sizeof buf) > 0;
 
-    // A line is also sent unasked when the host opens or closes the stream
+    // They are also sent unasked when the host opens or closes a stream
     // or moves its volume or mute, to a console that is open to read it.
     uint32_t changes = usb_audio_changes();
     bool     changed = changes != seen_changes;
@@ -297,8 +328,8 @@ static void Console(uint32_t now)
 
     tud_cdc_n_write_str(USB_CDC_CONSOLE,
                         "Daisy Seed 3 USB Audio Toy -- console\r\n"
-                        "any key: sound card status (also sent when the\r\n"
-                        "stream opens or closes, or volume or mute change)\r\n");
+                        "any key: sound card status (also sent when\r\n"
+                        "a stream opens or closes, or volume or mute change)\r\n");
     tud_cdc_n_write_flush(USB_CDC_CONSOLE);
 }
 

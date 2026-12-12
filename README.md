@@ -1,21 +1,81 @@
 # Daisy Seed 3 USB Audio Toy
 
 This is a test app for the Daisy Seed 3 using libDaisy and the Daisy
-bootloader, providing FM synthesis (OPL3), MIDI, DRO streaming, and PCM audio.
+bootloader, providing FM synthesis, MIDI, DRO streaming, and PCM audio.
 
-It uses my existing simple FM synth core (simple == OPL3) that is really
-intended more for nifty bleeps and bloops in deeply embedded applications.
+It's primary goal was to explore developing an app compatible with the Daisy
+Bootloader, and also composite USB support using TinyUSB. (The libDaisy does
+not support composite devices out-of-box.)
 
-It's a demo toy, and is also meant to show how one can do multi-class USB
-using TinyUSB on the Daisy Seed 3.
+In thinking it might be of use to others as a reference implementation, the
+code is written in a pedagogical style to see more clearly what is being done
+and why.  Because a bare-bones demonstration of bootloader and usb capability
+is pretty boring, I did try to inject some interest fun (and practical
+demonstration) by realizing a multi functional audio device.
 
-**Status:** what works today is described under [Use](#use): the FM synth
-behind USB MIDI and behind a USB serial port at once, and a USB sound card
-(playback) beside them, on TinyUSB, as one device with two serial ports, a
-MIDI port and a loudspeaker (see
-[The composite device](#the-composite-device-the-default-build)). Either synth
-can also be built alone on libDaisy's own USB. Recording over USB is the part
-still to come.
+This presents an old-school FM synthesizer (Yamaha YM3812 and YMF262) using a
+synth lib I elsewhere created for embedded applications, and also PCM audio
+playback and recording.  Hence why I call this embodiment a 'toy'.
+
+The app currently presents 4 USB devices:
+*  USB CDC (a serial port) for DRO streaming (direct YMF262 register writes)
+*  a second USB CDC for console (diagnostics)
+*  USB MIDI.  You stream midi to it.  SysEx is used to load banks, up to 350 instruments
+*  USB Audio.  PCM to the codec.  Line out and Line in with level controls.  The PCM out is mixed with the synth out, so you can do both.
+
+There are some tools in the ironically named tools/ directory for sending midi
+and opl (as a .dro file) to the attached device.  These are written in python 3
+if you want to use them to kick the tires.
+
+The MIDI has a baked-in General MIDI bank derived from the well-known
+'fatman-4op' and which is freely licensed.  It should be good enough for midi
+authored to GM and it will give you the Windows 95 vibes.
+
+You can also load custom banks (over SysEx).  The app uses a custom bank format
+`*.fmb`.  I really did not want to make yet another bank format, but I found
+the others incomplete and awkward to extend transparently for the missing
+bits.
+
+I did make a tool `wopl_fmb.py` to convert to/from `*.wopl` format native to
+the well-known 'OPL3 Bank Editor' program.  That program can in turn convert
+to/from pretty much everything else, so it's the Rosetta Stone to anything you
+might have on-hand.  Additionally it can edit banks, and you can audition the
+patches.  And... because the wire format I use here supersets the
+"Nuke.YKT OPL3" format, you can live audition those patches within the
+'OPL3 Bank Editor' to a Daisy running this app.  (You set it up through
+Settings, Hardware OPL, Protocol.)  Then tweak as you like saving to `*.wopl`
+and convert back to `*.fmb` with `wopl_fmb.py`.
+
+`midisend.py` without a `--bank` option will use whatever bank is loaded.
+The special bank of 'auto' will make the tool look for a `*.fmb` with the same
+base name as the `*.mid` you are playing, and failing that will look for a
+`default.fmb`, and use those.  So you can sidecar a custom bank to a midi
+and save some rigmarole.
+
+`oplsend.py` is doing direct register writes to the chip, so there is no
+concept of banks or patches -- that format is complete with all acoustic
+nuance.
+
+## Reflections
+
+The Daisy Seed 3 is over-provisioned for this app and you can run it on the
+1 MiB version with oceans of RAM/ROM to spare, and a decent bit of CPU as well.
+
+The app runs from RAM rather than QSPI.  Naively implemented, running from
+QSPI takes a hit in some places and you can have dropouts.  It will be the
+subject of further experiments to find the hot path and make most run in
+QSPI with the hot path in RAM.
+
+There's a couple more USB endpoints such that additionally providing USB MSC
+should be doable for things like persistent banks, media, whatnot.
+
+The console is undeveloped.  Mostly it was to see if I could expose two CDC
+interfaces in a composite device.  But it could become a fully interactive
+console for doing... stuff.
+
+At certain point it's best to make a new project to explore other things rather
+than cram them in here.
+
 
 ## Clone
 
@@ -98,8 +158,9 @@ The bank format is bespoke; details are in the header comment of
 `3rdpty/fw/core/fmmidi/fm_bank.h`, and `tools/wopl_fmb.py` converts to and
 from WOPL banks (see [`tools/wopl_fmb.md`](tools/wopl_fmb.md)).
 
-`tools/midisend.py` is a host-side test tool for it (it needs `mido` and
-`python-rtmidi`):
+`tools/midisend.py` is a host-side test tool for it (it needs `mido`,
+`python-rtmidi` and `pyserial`; `pip install -r tools/requirements.txt` gets
+what all the tools need):
 
 ```sh
 python tools/midisend.py identify
@@ -132,7 +193,8 @@ serial (CDC) device, and the board is an OPL3 chip listening on it: register
 writes arrive in the FM core's native OPL port protocol and come out of the
 line outputs.
 
-`tools/oplsend.py` is a host-side test tool for the port (it needs `pyserial`):
+`tools/oplsend.py` is a host-side test tool for the port (it needs `pyserial`,
+which is in `tools/requirements.txt`):
 
 ```sh
 python tools/oplsend.py COM23 identify
@@ -161,7 +223,7 @@ once. The host sees one device with
 | serial port 1 | 0, 1 | the OPL port: the OPL3 of the `USB=cdc` build |
 | serial port 2 | 2, 3 | a console: a status line about the sound card |
 | MIDI in/out | 4, 5 | the General MIDI synth of the `USB=midi` build |
-| sound card | 6, 7 | a loudspeaker: what the host plays comes out of the board |
+| sound card | 6, 7, 8 | a loudspeaker: what the host plays comes out of the board; and a line input: the host records what goes into the board |
 
 Both of the builds above are in it, unchanged and at the same time: the
 OPL3 chip behind the serial port and the synth behind the MIDI port (with its
@@ -236,6 +298,24 @@ but one hub, with a low-speed device on another of its ports, lost packets in
 bursts every few seconds (the same hub without that device was fine, and so
 was another hub with it). The firmware cannot make that good;
 `src/usb/usb_dev.c` says what was measured.
+
+The other direction is a recording device, on Windows "Line (Daisy Seed 3 USB
+Audio Toy)", in the same format: what goes into the board's audio input, as
+it comes, with nothing of the synths or of playback mixed in. It has no
+controls on the board (Windows gives it a level slider of its own). The two
+directions are independent. The console's second line is about it:
+
+```
+rec: stream=1 fifo=596 lo=192 hi=780 over=0 empty=6 size=1568 peak=1079
+```
+
+`fifo`, `lo` and `hi` as above; `over` counts blocks dropped because the host
+was not taking them, `empty` packets sent with nothing in them (two at every
+start of a stream; more than that in mid-stream is a gap in the recording),
+and `peak` is the largest sample sent since the last line, 32767 being full
+scale. With the board's output cabled to its input, a tone played to the
+loudspeaker came back on the line input a little under 1 dB down, the right
+way up and on the right channels, and unbroken over a minute.
 
 **How it is put together.** The USB side is all in `src/usb`, written to be
 read; `src/main_all.cpp` is where the ports meet the two synths:

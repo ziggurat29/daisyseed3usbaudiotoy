@@ -50,7 +50,7 @@ extern "C"
 // How many of each class. Must match the descriptors:
 //   2 x CDC   virtual serial ports: the OPL port and the console
 //   1 x MIDI  a USB-MIDI port
-//   1 x AUDIO a sound card the host plays to (usb_audio.h)
+//   1 x AUDIO a sound card the host plays to and records from (usb_audio.h)
 // Each class left out here is simply not compiled.
 #define CFG_TUD_CDC 2
 #define CFG_TUD_MIDI 1
@@ -74,10 +74,12 @@ extern "C"
 #define USB_AUDIO_SAMPLE_BYTES 2
 #define USB_AUDIO_FRAME_BYTES (USB_AUDIO_CHANNELS * USB_AUDIO_SAMPLE_BYTES)
 
-// Playback only (host to device: an OUT endpoint), with a feedback endpoint
-// beside it to tell the host the rate samples are really used at.
+// Playback (host to device: an OUT endpoint), with a feedback endpoint
+// beside it to tell the host the rate samples are really used at; and
+// recording (device to host: an IN endpoint).
 #define CFG_TUD_AUDIO_ENABLE_EP_OUT 1
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP 1
+#define CFG_TUD_AUDIO_ENABLE_EP_IN 1
 
 // The largest packet the host may send, in bytes. Nominally a packet is one
 // millisecond, 48 frames; the feedback lets the host stretch that by one
@@ -94,6 +96,16 @@ extern "C"
 // TinyUSB asks for at least four packets of FIFO for this way of working.
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ (8 * CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX)
 #define USB_AUDIO_FIFO_TARGET (4 * (USB_AUDIO_RATE / 1000) * USB_AUDIO_FRAME_BYTES)
+
+// Recording is the same the other way round. The largest packet the device
+// may send is again 49 frames: TinyUSB sends 47, 48 or 49 a millisecond,
+// whichever brings its FIFO back toward half full (its "flow control", on
+// unless turned off). That FIFO sits between the audio interrupt, which
+// fills it a block at a time, and the USB interrupt; eight packets again,
+// so the level aimed for, and the delay added to what is recorded, is 4 ms.
+#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX \
+    TUD_AUDIO_EP_SIZE(false, USB_AUDIO_RATE, USB_AUDIO_SAMPLE_BYTES, USB_AUDIO_CHANNELS)
+#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SW_BUF_SZ (8 * CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX)
 
 #ifdef __cplusplus
 }

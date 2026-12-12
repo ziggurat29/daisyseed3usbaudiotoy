@@ -20,9 +20,8 @@
 //   MIDI         4 audio control,        0x05 OUT bulk
 //                5 MIDI streaming        0x85 IN  bulk
 //   audio        6 audio control,        0x06 OUT isochronous  PCM to play
-//    sound card  7 playback              0x86 IN  isochronous  rate feedback
-//   -- planned, not present yet: numbers kept free for it --
-//                8 capture               0x87 IN  isochronous  PCM to host
+//    sound card  7 playback,             0x86 IN  isochronous  rate feedback
+//                8 recording             0x87 IN  isochronous  PCM to host
 //
 // An endpoint address is a number 1..15 plus a direction bit (0x80 = IN,
 // device to host); IN and OUT of the same number are separate endpoints.
@@ -30,8 +29,9 @@
 // The budget. The USB core in the STM32H7 has 9 endpoints per direction,
 // endpoint 0 (control) included, so 8 are free each way; and 4 KB of FIFO
 // memory shared by all of them (both figures: EP_MAX_FS and DFIFO_DEPTH_FS
-// in TinyUSB's dwc2_stm32.h). Used now: 6 IN, 4 OUT. With capture: 7 IN,
-// 4 OUT.
+// in TinyUSB's dwc2_stm32.h). Used now: 7 IN, 4 OUT, so one more IN
+// endpoint is all there is. A mass-storage function would take it (and one
+// OUT); anything that wants a further IN endpoint rules that out.
 //
 // Adding a function: append it. New interface numbers after the last one,
 // new endpoint numbers after the last one, its descriptor macro at the end
@@ -76,6 +76,7 @@ enum
     ITF_MIDI_STREAM,
     ITF_AUDIO_CTRL,
     ITF_AUDIO_PLAY,
+    ITF_AUDIO_REC,
     ITF_COUNT
 };
 
@@ -92,14 +93,21 @@ enum
 
 #define EP_AUDIO_PLAY 0x06
 #define EP_AUDIO_FEEDBACK 0x86
+#define EP_AUDIO_REC 0x87
 
 // Packet sizes in bytes. 64 is the largest a full-speed bulk endpoint may
 // have. The CDC notification endpoint only ever carries a 10-byte serial
 // state message, which this firmware does not send at all. The audio
-// endpoint's size is in tusb_config.h, where TinyUSB needs it too.
+// endpoints' sizes are in tusb_config.h, where TinyUSB needs them too.
 #define EP_BULK_SIZE 64
 #define EP_CDC_NOTIF_SIZE 8
 #define EP_AUDIO_PLAY_SIZE CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX
+#define EP_AUDIO_REC_SIZE CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX
+
+// The terminal type "line connector" (Audio Terminal Types 1.0, section
+// 2.3), which TinyUSB's audio.h has no name for. It is what makes Windows
+// call the recording side a line input and not a microphone.
+#define TERM_TYPE_LINE_CONNECTOR 0x0603
 
 // ---- strings --------------------------------------------------------------
 
@@ -127,7 +135,8 @@ static const char *const s_strings[STR_COUNT] = {
     // ports called "MIDI 0" / "MIDI 1"), so it has to identify the device by
     // itself. COM ports, by contrast, are always "USB Serial Device (COMn)".
     [STR_MIDI]         = "Daisy Seed 3 USB Audio Toy",
-    // likewise the sound card: Windows shows "Speakers (<this string>)"
+    // likewise the sound card: Windows shows "Speakers (<this string>)", and
+    // the recording side under the same string
     [STR_AUDIO]        = "Daisy Seed 3 USB Audio Toy",
 };
 
@@ -161,21 +170,26 @@ static const tusb_desc_device_t s_device = {
 // it, so the function is put together here. It is USB Audio Class 1, the
 // version every host has a driver for and all a full-speed device needs.
 //
-// The control interface describes the signal path as a chain of numbered
-// parts (usb_audio.h): the stream from the host, a feature unit with the
-// controls, a loudspeaker. The feature unit lists its controls per channel;
-// it has a mute and a volume for "channel 0", which means all channels
-// together, and none for left and right singly.
+// The control interface describes the signal paths as chains of numbered
+// parts (usb_audio.h). Playing: the stream from the host, a feature unit
+// with the controls, a loudspeaker. The feature unit lists its controls per
+// channel; it has a mute and a volume for "channel 0", which means all
+// channels together, and none for left and right singly. Recording: the
+// line input, and the stream to the host; no controls.
 //
-// The streaming interface comes twice, as two "alternate settings" of the
-// same interface number: setting 0 has no endpoints, setting 1 has the two
+// Each streaming interface comes twice, as two "alternate settings" of the
+// same interface number: setting 0 has no endpoints, setting 1 has those
 // below. The host switches between them to start and stop the stream, and a
-// stopped stream reserves no bus time.
+// stopped stream reserves no bus time. The two streams start and stop
+// independently.
 //
-// Both endpoints are isochronous: a fixed slot in every 1 ms frame, no
+// All three endpoints are isochronous: a fixed slot in every 1 ms frame, no
 // acknowledge and no retry. The playback endpoint is marked asynchronous
 // (the device's clock sets the pace) and names the feedback endpoint, on
-// which the device reports that pace (usb_audio.h).
+// which the device reports that pace (usb_audio.h). The recording endpoint
+// is asynchronous too and needs no second endpoint for it: the device just
+// sends as many samples as its clock has produced. (TinyUSB also tells its
+// data endpoints from a feedback endpoint by that marking.)
 //
 // The feedback endpoint's refresh field is 0, which the standard does not
 // allow (1..9: every 2 ms .. 512 ms). TinyUSB's own example does the same
@@ -184,29 +198,36 @@ static const tusb_desc_device_t s_device = {
 // it, and 0 makes all of them use 1 ms.
 //
 // In front goes an Interface Association Descriptor, as for CDC, saying that
-// interfaces 6 and 7 are one function. The MIDI function before it is audio
-// class too, and without this a host could take all four interfaces for a
+// interfaces 6 to 8 are one function. The MIDI function before it is audio
+// class too, and without this a host could take all five interfaces for a
 // single audio function.
 #define AUDIO_IAD_LEN 8
 #define AUDIO_UNITS_LEN \
     (TUD_AUDIO10_DESC_INPUT_TERM_LEN + TUD_AUDIO10_DESC_FEATURE_UNIT_LEN(USB_AUDIO_CHANNELS) \
-     + TUD_AUDIO10_DESC_OUTPUT_TERM_LEN)
-#define AUDIO_DESC_LEN \
-    (AUDIO_IAD_LEN + TUD_AUDIO10_DESC_STD_AC_LEN + TUD_AUDIO10_DESC_CS_AC_LEN(1) \
-     + AUDIO_UNITS_LEN + TUD_AUDIO10_DESC_STD_AS_LEN + TUD_AUDIO10_DESC_STD_AS_LEN \
+     + TUD_AUDIO10_DESC_OUTPUT_TERM_LEN \
+     + TUD_AUDIO10_DESC_INPUT_TERM_LEN + TUD_AUDIO10_DESC_OUTPUT_TERM_LEN)
+#define AUDIO_PLAY_LEN \
+    (TUD_AUDIO10_DESC_STD_AS_LEN + TUD_AUDIO10_DESC_STD_AS_LEN \
      + TUD_AUDIO10_DESC_CS_AS_INT_LEN + TUD_AUDIO10_DESC_TYPE_I_FORMAT_LEN(1) \
      + TUD_AUDIO10_DESC_STD_AS_ISO_EP_LEN + TUD_AUDIO10_DESC_CS_AS_ISO_EP_LEN \
      + TUD_AUDIO10_DESC_STD_AS_ISO_SYNC_EP_LEN)
+#define AUDIO_REC_LEN \
+    (TUD_AUDIO10_DESC_STD_AS_LEN + TUD_AUDIO10_DESC_STD_AS_LEN \
+     + TUD_AUDIO10_DESC_CS_AS_INT_LEN + TUD_AUDIO10_DESC_TYPE_I_FORMAT_LEN(1) \
+     + TUD_AUDIO10_DESC_STD_AS_ISO_EP_LEN + TUD_AUDIO10_DESC_CS_AS_ISO_EP_LEN)
+#define AUDIO_DESC_LEN \
+    (AUDIO_IAD_LEN + TUD_AUDIO10_DESC_STD_AC_LEN + TUD_AUDIO10_DESC_CS_AC_LEN(2) \
+     + AUDIO_UNITS_LEN + AUDIO_PLAY_LEN + AUDIO_REC_LEN)
 
 #define AUDIO_DESCRIPTOR \
     /* association: first interface, how many, class audio */ \
-    AUDIO_IAD_LEN, TUSB_DESC_INTERFACE_ASSOCIATION, ITF_AUDIO_CTRL, 2, TUSB_CLASS_AUDIO, \
+    AUDIO_IAD_LEN, TUSB_DESC_INTERFACE_ASSOCIATION, ITF_AUDIO_CTRL, 3, TUSB_CLASS_AUDIO, \
         AUDIO_FUNCTION_SUBCLASS_UNDEFINED, AUDIO_FUNC_PROTOCOL_CODE_V1, 0, \
     /* the control interface: no endpoints of its own */ \
     TUD_AUDIO10_DESC_STD_AC(ITF_AUDIO_CTRL, 0, STR_AUDIO), \
     /* its header: class version 1.00, length of the parts below, and the \
        streaming interfaces that belong to it */ \
-    TUD_AUDIO10_DESC_CS_AC(0x0100, AUDIO_UNITS_LEN, ITF_AUDIO_PLAY), \
+    TUD_AUDIO10_DESC_CS_AC(0x0100, AUDIO_UNITS_LEN, ITF_AUDIO_PLAY, ITF_AUDIO_REC), \
     /* part 1: the stream from the host, stereo, left and right */ \
     TUD_AUDIO10_DESC_INPUT_TERM(USB_AUDIO_ENT_INPUT, AUDIO_TERM_TYPE_USB_STREAMING, 0, \
         USB_AUDIO_CHANNELS, \
@@ -218,7 +239,14 @@ static const tusb_desc_device_t s_device = {
     /* part 3: fed by part 2; a loudspeaker */ \
     TUD_AUDIO10_DESC_OUTPUT_TERM(USB_AUDIO_ENT_OUTPUT, AUDIO_TERM_TYPE_OUT_GENERIC_SPEAKER, \
         0, USB_AUDIO_ENT_FEATURE, 0), \
-    /* the streaming interface, setting 0: stopped, no endpoints */ \
+    /* part 4: the line input, stereo, left and right */ \
+    TUD_AUDIO10_DESC_INPUT_TERM(USB_AUDIO_ENT_LINE_IN, TERM_TYPE_LINE_CONNECTOR, 0, \
+        USB_AUDIO_CHANNELS, \
+        AUDIO10_CHANNEL_CONFIG_LEFT_FRONT | AUDIO10_CHANNEL_CONFIG_RIGHT_FRONT, 0, 0), \
+    /* part 5: fed by part 4; the stream to the host */ \
+    TUD_AUDIO10_DESC_OUTPUT_TERM(USB_AUDIO_ENT_REC_OUT, AUDIO_TERM_TYPE_USB_STREAMING, \
+        0, USB_AUDIO_ENT_LINE_IN, 0), \
+    /* the playback interface, setting 0: stopped, no endpoints */ \
     TUD_AUDIO10_DESC_STD_AS_INT(ITF_AUDIO_PLAY, 0, 0, 0), \
     /* setting 1: playing, two endpoints */ \
     TUD_AUDIO10_DESC_STD_AS_INT(ITF_AUDIO_PLAY, 1, 2, 0), \
@@ -234,7 +262,23 @@ static const tusb_desc_device_t s_device = {
     /* its class part: no controls (no settable rate, no pitch) */ \
     TUD_AUDIO10_DESC_CS_AS_ISO_EP(0, AUDIO10_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0), \
     /* the feedback endpoint */ \
-    TUD_AUDIO10_DESC_STD_AS_ISO_SYNC_EP(EP_AUDIO_FEEDBACK, 0)
+    TUD_AUDIO10_DESC_STD_AS_ISO_SYNC_EP(EP_AUDIO_FEEDBACK, 0), \
+    /* the recording interface, setting 0: stopped, no endpoints */ \
+    TUD_AUDIO10_DESC_STD_AS_INT(ITF_AUDIO_REC, 0, 0, 0), \
+    /* setting 1: recording, one endpoint */ \
+    TUD_AUDIO10_DESC_STD_AS_INT(ITF_AUDIO_REC, 1, 1, 0), \
+    /* it carries what part 5 is fed, as plain PCM */ \
+    TUD_AUDIO10_DESC_CS_AS_INT(USB_AUDIO_ENT_REC_OUT, 0, AUDIO10_DATA_FORMAT_TYPE_I_PCM), \
+    /* the same format as playback */ \
+    TUD_AUDIO10_DESC_TYPE_I_FORMAT(USB_AUDIO_CHANNELS, USB_AUDIO_SAMPLE_BYTES, \
+        8 * USB_AUDIO_SAMPLE_BYTES, USB_AUDIO_RATE), \
+    /* the recording endpoint: every frame, paced by the device, no \
+       companion endpoint */ \
+    TUD_AUDIO10_DESC_STD_AS_ISO_EP(EP_AUDIO_REC, \
+        (uint8_t)(TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ASYNCHRONOUS), \
+        EP_AUDIO_REC_SIZE, 1, 0), \
+    /* its class part: no controls */ \
+    TUD_AUDIO10_DESC_CS_AS_ISO_EP(0, AUDIO10_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_UNDEFINED, 0)
 
 #define CONFIG_TOTAL_LEN \
     (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN + TUD_CDC_DESC_LEN + TUD_MIDI_DESC_LEN \
@@ -278,6 +322,8 @@ static const uint8_t s_configuration[] = {
 _Static_assert(ITF_CDC_OPL_CTRL / 2 == USB_CDC_OPL, "CDC port order");
 _Static_assert(ITF_CDC_CONSOLE_CTRL / 2 == USB_CDC_CONSOLE, "CDC port order");
 _Static_assert(sizeof s_configuration == CONFIG_TOTAL_LEN, "config length");
+_Static_assert((int)ITF_AUDIO_PLAY == (int)USB_AUDIO_ITF_PLAY, "playback interface number");
+_Static_assert((int)ITF_AUDIO_REC == (int)USB_AUDIO_ITF_REC, "recording interface number");
 
 // ---- callbacks ------------------------------------------------------------
 // All three run in the main loop, from tud_task(), while the host is
