@@ -1,26 +1,31 @@
-// ds3usbaudiotoy, USB=all -- composite slice 2: both synths, at once.
+// ds3usbaudiotoy, USB=all -- composite slice 3: both synths and a sound card.
 //
-// The board appears to the host as one USB device with three functions at
-// once: two serial ports (the OPL port and a console) and a USB-MIDI port.
-// That is more than libDaisy's USB device can be, so this build uses
-// TinyUSB instead; src/usb is all of it (start at usb_dev.h).
+// The board appears to the host as one USB device with four functions at
+// once: two serial ports (the OPL port and a console), a USB-MIDI port and
+// a sound card. That is more than libDaisy's USB device can be, so this
+// build uses TinyUSB instead; src/usb is all of it (start at usb_dev.h).
 //
 // Behind the OPL port is the bare OPL3 of the USB=cdc build (opl_dev.c), and
 // behind the MIDI port the General MIDI synth of the USB=midi build
-// (midi_dev.c): two separate chips, each with its own port, mixed into the
-// one output. Neither knows about the other. The console only says hello.
+// (midi_dev.c): two separate chips, each with its own port. What the host
+// plays to the sound card (usb/usb_audio.c) is a third source. All three are
+// mixed into the one output, and none knows about the others. The console
+// greets, and reports on the sound card when a key is pressed or the host
+// changes something about it.
 //
 // Two contexts:
 //
 //   main loop        TinyUSB (tud_task), and every byte to and from a port:
 //                    opl_dev_rx/_tx, midi_dev_in/_out, the hushes, the LED
 //   audio interrupt  decode, apply, render and mix: opl_dev_render,
-//                    midi_dev_render
+//                    midi_dev_render, usb_audio_render
 //
 // TinyUSB's interrupt does no more than queue events for tud_task, so none
 // of this firmware's code runs in it. That is a change for the OPL port:
 // in the USB=cdc build its bytes arrive in the USB interrupt, here in the
 // main loop. Either way one context feeds opl_dev_rx, which is all it asks.
+// (The sound card's samples do move in TinyUSB's interrupt, from the USB
+// core into a FIFO: usb_audio.h.)
 #include "daisy_seed.h"
 
 #include "fm_opl.h"
@@ -28,6 +33,7 @@
 #include "opl_dev.h"
 #include "out_ctl.h"
 #include "tusb.h"
+#include "usb_audio.h"
 #include "usb_dev.h"
 
 using namespace daisy;
@@ -43,8 +49,8 @@ static void CycleCounterInit()
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
-// Two full-scale chips can add up to twice full scale, and above 0 dB the
-// volume can push a sample further still.
+// Three full-scale sources can add up to three times full scale, and above
+// 0 dB the volume can push a sample further still.
 static inline float Clip(float v)
 {
     return v > 1.f ? 1.f : v < -1.f ? -1.f : v;
@@ -57,6 +63,7 @@ static void AudioCallback(AudioHandle::InputBuffer  in,
 {
     static int16_t opl[2 * FM_BLOCK_MAX]; // interleaved L/R
     static int16_t gm[2 * FM_BLOCK_MAX];
+    static int16_t pcm[2 * FM_BLOCK_MAX];
     uint32_t       t0 = DWT->CYCCNT;
 
     (void)in;
@@ -67,16 +74,22 @@ static void AudioCallback(AudioHandle::InputBuffer  in,
             n = FM_BLOCK_MAX;
         opl_dev_render(opl, (unsigned)n);
         midi_dev_render(gm, (unsigned)n);
-        // The two are simply added: each is at the level it has on its
-        // own. The volume goes on here, in float, where turning the 16-bit
-        // samples down costs them nothing (out_ctl.h).
+        // The sound card's samples come with the host's own volume on them
+        // already; the board's mono and swap apply to them as to the synths
+        // (which apply them in their render).
+        usb_audio_render(pcm, (unsigned)n);
+        out_ctl_apply(pcm, (unsigned)n);
+        // The three are simply added: each is at the level it has on its
+        // own. The board's volume goes on here, in float, where turning the
+        // 16-bit samples down costs them nothing (out_ctl.h).
         const float g = (float)out_ctl_gain_q15() * (1.f / (32768.f * 32768.f));
         for(size_t i = 0; i < n; i++)
         {
-            out[0][done + i]
-                = Clip((float)((int32_t)opl[2 * i] + gm[2 * i]) * g);
-            out[1][done + i]
-                = Clip((float)((int32_t)opl[2 * i + 1] + gm[2 * i + 1]) * g);
+            out[0][done + i] = Clip(
+                (float)((int32_t)opl[2 * i] + gm[2 * i] + pcm[2 * i]) * g);
+            out[1][done + i] = Clip(
+                (float)((int32_t)opl[2 * i + 1] + gm[2 * i + 1] + pcm[2 * i + 1])
+                * g);
         }
         done += n;
     }
@@ -187,22 +200,105 @@ extern "C" void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts)
     }
 }
 
+// Text for the console, built up in a buffer: a string, or a number in
+// decimal. (No printf: it would be the only use of it in the image.)
+struct Line
+{
+    char   text[160];
+    size_t len = 0;
+
+    void Str(const char *s)
+    {
+        while(*s && len < sizeof text)
+            text[len++] = *s++;
+    }
+    void Num(int32_t v)
+    {
+        char     digits[11];
+        int      n = 0;
+        uint32_t u = v < 0 ? 0u - (uint32_t)v : (uint32_t)v;
+
+        if(v < 0)
+            Str("-");
+        do
+            digits[n++] = (char)('0' + u % 10);
+        while(u /= 10);
+        while(n && len < sizeof text)
+            text[len++] = digits[--n];
+    }
+};
+
+// One line about the sound card: is the host streaming, is it being played,
+// how full the FIFO is (and the least and most it has been since the last
+// line, of its size), how many packets were seen not to arrive (usb_dev.c),
+// and what the host's volume control says.
+static void ConsoleStatus()
+{
+    usb_audio_stats_t s;
+    Line              t;
+
+    usb_audio_stats(&s);
+    t.Str("pcm: stream=");
+    t.Num(s.streaming);
+    t.Str(" play=");
+    t.Num(s.playing);
+    t.Str(" fifo=");
+    t.Num(s.level);
+    if(s.lo <= s.hi)
+    {
+        t.Str(" lo=");
+        t.Num(s.lo);
+        t.Str(" hi=");
+        t.Num(s.hi);
+    }
+    t.Str(" starts=");
+    t.Num((int32_t)s.starts);
+    t.Str(" und=");
+    t.Num((int32_t)s.underruns);
+    t.Str(" target=");
+    t.Num(USB_AUDIO_FIFO_TARGET);
+    t.Str(" size=");
+    t.Num(CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ);
+    t.Str(" missed=");
+    t.Num((int32_t)usb_dev_iso_out_missed());
+    t.Str(" vol=");
+    t.Num(s.volume_db);
+    t.Str("dB mute=");
+    t.Num(s.mute);
+    t.Str("\r\n");
+    tud_cdc_n_write(USB_CDC_CONSOLE, t.text, (uint32_t)t.len);
+    tud_cdc_n_write_flush(USB_CDC_CONSOLE);
+}
+
 static void Console(uint32_t now)
 {
-    uint8_t buf[64];
+    static uint32_t seen_changes;
+    uint8_t         buf[64];
+    bool            key = false;
 
-    // Nothing is done with what is typed, but it must be read: once the
-    // port's FIFO is full the device stops accepting, and the sending
-    // program blocks.
+    // What is typed must be read whatever it is: once the port's FIFO is
+    // full the device stops accepting, and the sending program blocks. Any
+    // key at all asks for a status line.
     while(tud_cdc_n_available(USB_CDC_CONSOLE))
-        tud_cdc_n_read(USB_CDC_CONSOLE, buf, sizeof buf);
+        key |= tud_cdc_n_read(USB_CDC_CONSOLE, buf, sizeof buf) > 0;
+
+    // A line is also sent unasked when the host opens or closes the stream
+    // or moves its volume or mute, to a console that is open to read it.
+    uint32_t changes = usb_audio_changes();
+    bool     changed = changes != seen_changes;
+    seen_changes     = changes;
+
+    if(key || (changed && tud_cdc_n_connected(USB_CDC_CONSOLE)))
+        ConsoleStatus();
 
     if(!s_banner_due || (int32_t)(now - s_banner_at) < 0)
         return;
     s_banner_due = false;
 
     tud_cdc_n_write_str(USB_CDC_CONSOLE,
-                        "Daisy Seed 3 USB Audio Toy -- console\r\n");
+                        "Daisy Seed 3 USB Audio Toy -- console\r\n"
+                        "any key: sound card status (also sent when the\r\n"
+                        "stream opens or closes, or volume or mute change)\r\n");
     tud_cdc_n_write_flush(USB_CDC_CONSOLE);
 }
 
@@ -246,7 +342,10 @@ int main(void)
         bool ready = tud_ready();
         bool open  = tud_cdc_n_connected(USB_CDC_OPL);
         if(was_ready && !ready)
+        {
             midi_dev_hush();
+            usb_audio_bus_gone();
+        }
         if(was_open && !open)
         {
             opl_dev_hush();

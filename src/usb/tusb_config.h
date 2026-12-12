@@ -50,9 +50,11 @@ extern "C"
 // How many of each class. Must match the descriptors:
 //   2 x CDC   virtual serial ports: the OPL port and the console
 //   1 x MIDI  a USB-MIDI port
+//   1 x AUDIO a sound card the host plays to (usb_audio.h)
 // Each class left out here is simply not compiled.
 #define CFG_TUD_CDC 2
 #define CFG_TUD_MIDI 1
+#define CFG_TUD_AUDIO 1
 
 // Bytes of software FIFO between each endpoint and the application, per
 // port and per direction. A bulk packet at full speed is 64 bytes, so these
@@ -62,6 +64,36 @@ extern "C"
 #define CFG_TUD_CDC_TX_BUFSIZE 256
 #define CFG_TUD_MIDI_RX_BUFSIZE 256
 #define CFG_TUD_MIDI_TX_BUFSIZE 256
+
+// ---- the sound card -------------------------------------------------------
+
+// The one format offered: what the converter runs at, so nothing has to be
+// resampled. A frame is one sample for each channel.
+#define USB_AUDIO_RATE 48000
+#define USB_AUDIO_CHANNELS 2
+#define USB_AUDIO_SAMPLE_BYTES 2
+#define USB_AUDIO_FRAME_BYTES (USB_AUDIO_CHANNELS * USB_AUDIO_SAMPLE_BYTES)
+
+// Playback only (host to device: an OUT endpoint), with a feedback endpoint
+// beside it to tell the host the rate samples are really used at.
+#define CFG_TUD_AUDIO_ENABLE_EP_OUT 1
+#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP 1
+
+// The largest packet the host may send, in bytes. Nominally a packet is one
+// millisecond, 48 frames; the feedback lets the host stretch that by one
+// frame when the device is running fast, hence 49 (TUD_AUDIO_EP_SIZE adds
+// the one). 196 bytes.
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX \
+    TUD_AUDIO_EP_SIZE(false, USB_AUDIO_RATE, USB_AUDIO_SAMPLE_BYTES, USB_AUDIO_CHANNELS)
+
+// The FIFO between the USB interrupt and the audio interrupt: eight packets,
+// and the level the feedback steers it to: 4 ms. The level is the delay
+// added to PCM, so it wants to be small; but packets arrive on the host's
+// millisecond and blocks leave on the board's, so the level swings by a
+// packet either way all the time, and it must neither run dry nor fill up.
+// TinyUSB asks for at least four packets of FIFO for this way of working.
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ (8 * CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX)
+#define USB_AUDIO_FIFO_TARGET (4 * (USB_AUDIO_RATE / 1000) * USB_AUDIO_FRAME_BYTES)
 
 #ifdef __cplusplus
 }

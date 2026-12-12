@@ -34,7 +34,8 @@ DEFAULT_BANK_S = src/default_bank.s
 #   cdc:  a bare OPL3 on a USB serial port (the native OPL port protocol,
 #         which is also DOSBox-X's 'oplemu=opl3duoboard')
 #   all:  the composite device on TinyUSB instead of libDaisy's USB (src/usb).
-#         Both of the above at once, each on its own port, mixed.
+#         Both of the above at once, each on its own port, and a sound card,
+#         all mixed.
 USB ?= all
 
 # the chip, the link and the output settings, common to both
@@ -72,12 +73,13 @@ C_SOURCES += \
 src/opl_dev.c \
 $(FM_CORE)/oplport/opl_wire.c
 else ifeq ($(USB),all)
-# The composite device: two serial ports + MIDI. Both of the other builds'
-# devices are in it, each behind its own port: the bare OPL3 on the first
-# serial port and the General MIDI synth on the MIDI port, mixed.
+# The composite device: two serial ports + MIDI + a sound card. Both of the
+# other builds' devices are in it, each behind its own port: the bare OPL3 on
+# the first serial port and the General MIDI synth on the MIDI port, mixed
+# with each other and with what the host plays to the sound card.
 #
 # TinyUSB is built from source, straight out of its submodule: the stack
-# core, the two classes used, and the port for the STM32's USB core (dwc2).
+# core, the three classes used, and the port for the STM32's USB core (dwc2).
 # How it is configured: src/usb/tusb_config.h.
 TINYUSB = 3rdpty/tinyusb/src
 CPP_SOURCES = src/main_all.cpp
@@ -92,9 +94,11 @@ $(FM_CORE)/fmmidi/fm_patches.c \
 $(FM_CORE)/oplport/opl_sysex.c \
 src/usb/usb_dev.c \
 src/usb/usb_descriptors.c \
+src/usb/usb_audio.c \
 $(TINYUSB)/tusb.c \
 $(TINYUSB)/common/tusb_fifo.c \
 $(TINYUSB)/device/usbd.c \
+$(TINYUSB)/class/audio/audio_device.c \
 $(TINYUSB)/class/cdc/cdc_device.c \
 $(TINYUSB)/class/midi/midi_device.c \
 $(TINYUSB)/portable/synopsys/dwc2/dcd_dwc2.c \

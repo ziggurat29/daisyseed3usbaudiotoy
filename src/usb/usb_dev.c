@@ -97,15 +97,127 @@ void usb_dev_init(void)
     tusb_init(USB_DEV_RHPORT, &init);
 }
 
+// ---- a missed isochronous OUT packet --------------------------------------
+//
+// An isochronous endpoint is armed for one frame at a time: besides being
+// enabled it carries one bit saying "even frame" or "odd frame", and the
+// core takes a packet only in a frame of that kind. TinyUSB arms the
+// endpoint for the next frame each time a packet has come in. So if a packet
+// does NOT come in, nothing arms it again: it stays armed for a frame that is
+// over, the next frame is the wrong kind and its packet is refused too, and
+// only the frame after that matches again. One missed packet costs two.
+//
+// The core does say when it happens: near the end of each frame it raises
+// "incomplete isochronous OUT" if an endpoint armed for that frame got
+// nothing. TinyUSB 0.21 acts on the IN flavour of that interrupt and ignores
+// this one. Here it is taken before TinyUSB sees the interrupt, and the miss
+// is counted. That is all: it is a number to look at when the sound drops
+// out, and it counts the first packet of each such pair, so about half of
+// what is lost.
+//
+// It is not repaired, because where it happens a repair is no use. Measured
+// on this board (2026-12): on a PC port directly no packet is missed while
+// something plays (a couple were as a program first opened the device), nor
+// behind a hub in most arrangements tried. One arrangement does it,
+// repeatably: a certain hub with a low-speed device on another of its ports
+// (the same hub without that device is clean, and so is another hub with
+// it). Then packets are missed in bursts: every few seconds, some tens of
+// milliseconds in which a third to a half of them do not arrive. Giving the
+// endpoint the other frame bit on a miss, so that it is armed for the next
+// frame, did what it should (the misses stopped coming in pairs) and the
+// buffer ran dry as often as before: the bursts are longer than it is deep.
+static volatile bool     s_iso_watch;
+static volatile uint32_t s_iso_missed;
+
+// A host opens a stream some milliseconds before it sends the first packet,
+// and stops sending some tens of milliseconds before it closes it; every one
+// of those frames looks like a miss, and is not. So only a hole is counted:
+// frames without a packet that have a packet before them and after them.
+// "flowing" is "a packet has come in since the stream opened"; "maybe" is
+// the frames without one since the last that did.
+static volatile bool     s_iso_flowing;
+static volatile uint32_t s_iso_maybe;
+
+#define USB_DEV_OUT_EP(n) \
+    ((USB_OTG_OUTEndpointTypeDef *)(USB_OTG_FS_PERIPH_BASE + USB_OTG_OUT_ENDPOINT_BASE \
+                                    + (n) * USB_OTG_EP_REG_SIZE))
+#define USB_DEV_DEVICE \
+    ((USB_OTG_DeviceTypeDef *)(USB_OTG_FS_PERIPH_BASE + USB_OTG_DEVICE_BASE))
+// "armed for an odd frame", read back. The vendor header names this bit for
+// IN endpoints only; it is the same bit for OUT.
+#define USB_DEV_EP_ODD_FRAME USB_OTG_DIEPCTL_EONUM_DPID
+#define USB_DEV_OUT_EP_COUNT 9// endpoint 0 included (the budget in usb_descriptors.c)
+
+// USB interrupt, ahead of TinyUSB.
+static void IsoOutWatch(void)
+{
+    // TinyUSB does not ask for this interrupt, and rewrites the mask now and
+    // then; asking again each time round keeps it asked for.
+    USB_OTG_FS->GINTMSK |= USB_OTG_GINTMSK_PXFRM_IISOOXFRM;
+
+    if(!(USB_OTG_FS->GINTSTS & USB_OTG_GINTSTS_PXFR_INCOMPISOOUT))
+        return;
+    USB_OTG_FS->GINTSTS = USB_OTG_GINTSTS_PXFR_INCOMPISOOUT; // writing 1 clears it
+
+    // the frame that is ending: odd or even (lowest bit of its number)
+    const uint32_t odd_now = (USB_DEV_DEVICE->DSTS >> USB_OTG_DSTS_FNSOF_Pos) & 1u;
+
+    for(unsigned n = 1; n < USB_DEV_OUT_EP_COUNT; n++)
+    {
+        const uint32_t ctl = USB_DEV_OUT_EP(n)->DOEPCTL;
+
+        // enabled, isochronous, and armed for this very frame: it missed
+        if(!(ctl & USB_OTG_DOEPCTL_EPENA)
+           || (ctl & USB_OTG_DOEPCTL_EPTYP) != USB_OTG_DOEPCTL_EPTYP_0
+           || ((ctl & USB_DEV_EP_ODD_FRAME) ? 1u : 0u) != odd_now)
+            continue;
+        if(s_iso_flowing)
+            s_iso_maybe++;
+    }
+}
+
+void usb_dev_iso_out_arrived(void)
+{
+    s_iso_missed += s_iso_maybe;
+    s_iso_maybe   = 0;
+    s_iso_flowing = true;
+}
+
+void usb_dev_iso_out_watch(bool on)
+{
+    if(on)
+    {
+        s_iso_flowing = false; // set again by the USB interrupt, later
+        s_iso_maybe   = 0;
+    }
+    s_iso_watch = on;
+    if(!on)
+    {
+        // Stop asking. The interrupt handler changes this register too, so
+        // it is kept out meanwhile.
+        HAL_NVIC_DisableIRQ(OTG_FS_IRQn);
+        USB_OTG_FS->GINTMSK &= ~USB_OTG_GINTMSK_PXFRM_IISOOXFRM;
+        HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
+    }
+}
+
+uint32_t usb_dev_iso_out_missed(void)
+{
+    return s_iso_missed;
+}
+
 // The USB interrupt. The name is fixed by the vector table in libDaisy's
 // startup file, where it is a weak symbol; this definition replaces it.
 // TinyUSB does the least it can here (it empties the receive FIFO and queues
-// an event) and leaves the rest to tud_task().
+// an event) and leaves the rest to tud_task(). While a stream is open, the
+// watch above gets a look first.
 //
 // The core has two further vectors, OTG_FS_EP1_OUT and OTG_FS_EP1_IN.
 // libDaisy enables them; TinyUSB does not use them, so they stay off.
 void OTG_FS_IRQHandler(void)
 {
+    if(s_iso_watch)
+        IsoOutWatch();
     tusb_int_handler(USB_DEV_RHPORT, true);
 }
 

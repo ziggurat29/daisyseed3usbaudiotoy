@@ -10,10 +10,11 @@ It's a demo toy, and is also meant to show how one can do multi-class USB
 using TinyUSB on the Daisy Seed 3.
 
 **Status:** what works today is described under [Use](#use): the FM synth
-behind USB MIDI and behind a USB serial port at once, on TinyUSB, as one
-device with two serial ports and a MIDI port (see
-[The composite device](#the-composite-device-the-default-build)). Either can
-also be built alone on libDaisy's own USB. PCM audio over USB is the part
+behind USB MIDI and behind a USB serial port at once, and a USB sound card
+(playback) beside them, on TinyUSB, as one device with two serial ports, a
+MIDI port and a loudspeaker (see
+[The composite device](#the-composite-device-the-default-build)). Either synth
+can also be built alone on libDaisy's own USB. Recording over USB is the part
 still to come.
 
 ## Clone
@@ -158,13 +159,15 @@ once. The host sees one device with
 | Function | Interfaces | For |
 |---|---|---|
 | serial port 1 | 0, 1 | the OPL port: the OPL3 of the `USB=cdc` build |
-| serial port 2 | 2, 3 | a console: prints one line when opened |
+| serial port 2 | 2, 3 | a console: a status line about the sound card |
 | MIDI in/out | 4, 5 | the General MIDI synth of the `USB=midi` build |
+| sound card | 6, 7 | a loudspeaker: what the host plays comes out of the board |
 
 Both of the builds above are in it, unchanged and at the same time: the
 OPL3 chip behind the serial port and the synth behind the MIDI port (with its
-own chips) are separate, and are added together at the output. Everything said above about either holds here,
-and the same tools drive them:
+own chips) are separate, and are added together at the output, along with
+what the host plays through the sound card. Everything said above about
+either holds here, and the same tools drive them:
 
 ```sh
 python tools/oplsend.py auto play song.dro     # or the OPL port's name, COM24
@@ -200,6 +203,40 @@ reports it as the last number of the port's `location` (`...:x.0`, `...:x.2`).
 Or just ask: `oplsend.py COMn identify` is answered by the OPL port and times
 out on the console.
 
+**The sound card.** The host sees a loudspeaker called "Daisy Seed 3 USB
+Audio Toy": 48 kHz, stereo, 16 bit, USB Audio Class 1, so it needs no driver.
+Select it as the output device and whatever plays is mixed with the two
+synths. The host's volume control and mute for the device are followed by the
+board (0 to -60 dB); the board's own output settings (`set volume=...`) apply
+on top, as they do to the synths.
+
+The board's audio clock and the host's are two clocks, and they differ (here
+by about 0.03 %). The board tells the host how fast to send (the "feedback"
+endpoint of an asynchronous device), and keeps 4 ms of sound in hand to
+absorb the unevenness; that is the latency it adds.
+
+Any key sent to the console (serial port 2) is answered with one line, and
+the same line is sent unasked when the host opens or closes the stream or
+changes the volume or mute:
+
+```
+pcm: stream=1 play=1 fifo=768 lo=576 hi=776 starts=1 und=0 target=768 size=1568 missed=0 vol=0dB mute=0
+```
+
+`fifo`, `lo` and `hi` are how much sound is in hand, in bytes, now and at
+least and at most since the last line; `und` counts the times it ran out
+while the host was playing (a dropout), and `missed` the packets seen not to
+arrive. Both should stay 0, or as good as: an hour of games in DOSBox-X here
+ended with `missed=2 und=1`, both from the moment DOSBox-X was started.
+
+If they climb while something is playing, look at what the board is plugged
+into. On a port of the PC itself nothing was lost here in mid-stream, and
+through a hub usually nothing either;
+but one hub, with a low-speed device on another of its ports, lost packets in
+bursts every few seconds (the same hub without that device was fine, and so
+was another hub with it). The firmware cannot make that good;
+`src/usb/usb_dev.c` says what was measured.
+
 **How it is put together.** The USB side is all in `src/usb`, written to be
 read; `src/main_all.cpp` is where the ports meet the two synths:
 
@@ -208,8 +245,9 @@ read; `src/main_all.cpp` is where the ports meet the two synths:
 | `tusb_config.h` | how TinyUSB is compiled: which classes, how many, buffer sizes |
 | `usb_descriptors.c` | what the device tells the host: the interface and endpoint table, IDs, names |
 | `usb_dev.c` | the board: pins, clock, interrupt, start-up |
+| `usb_audio.c` | the sound card: the host's requests (volume, mute, start, stop) and the samples for the audio interrupt |
 
-The `Makefile` compiles TinyUSB's sources (seven files) into the application;
+The `Makefile` compiles TinyUSB's sources (eight files) into the application;
 there is no separate library build.
 
 **Where it meets libDaisy.** The application still uses libDaisy for
