@@ -128,6 +128,33 @@ The application is built for the Daisy bootloader as `APP_TYPE = BOOT_SRAM`:
 the bootloader copies it from QSPI flash into RAM and runs it there. Pass
 `APP_TYPE=BOOT_QSPI` to `build.sh` to execute in place from QSPI instead.
 
+### Optional: no bootloader
+
+`./build.sh nobl` also makes `build/ds3usbaudiotoy-nobl.{elf,bin,hex}`: the
+same image for the MCU's internal flash at `0x08000000`, with no Daisy
+bootloader at all. At 146 KB the app does not fit the 128 KB internal flash
+as it is, so the build packs it with **daisypack**: the image is stored
+compressed (about 99 KB) and a small stub unpacks it into RAM at reset. The
+app itself is unchanged.
+
+daisypack is **not part of this repository**, and nothing else needs it: the
+bootloader build above is the normal one. If you have it, put `daisypack.py`
+with its `daisy-seed-*.dpb` bundle beside it in `local/bin/daisypack/`, or pass
+`DAISYPACK=path/to/daisypack.py`. Without it, `./build.sh nobl` stops and says
+so. The layout report is written to `build/ds3usbaudiotoy-nobl.pack.txt`.
+
+Unpacking happens at reset, before the app sets the clocks (64 MHz). Measured
+on the board, from the stub's first instruction to the app's:
+
+| `PACK_METHOD` | image | unpack |
+|---|---|---|
+| `deflate` (the default) | 99,561 B | 91 ms |
+| `lz4` | about 112.5 KB | 14 ms |
+
+Both are with the L1 caches on during the load, which daisypack's stub does by
+default. Without them (a daisypack bundle from before 2026-12-20), the times
+are 299 ms and 92 ms; see `PACK_STUB_ADD` in the `Makefile`.
+
 ## Use
 
 What the board is on USB is a build choice:
@@ -369,10 +396,13 @@ cannot pass USB devices through. `flash.sh` drives the host tools, which are
 | `./flash.sh` | STM32CubeProgrammer, ST-LINK, and a Seed 3 external loader |
 | `./flash.sh dfu` | `dfu-util`; an ST-LINK only to reset the board for you |
 
-**Once per board:** `./flash.sh boot` writes the Daisy bootloader
-(`3rdpty/bootloader/dsy_bootloader_v6_4-intdfu-2000ms.hex`) to the MCU's
-internal flash. That is the stock bootloader plus some stability fixes; see
-`3rdpty/bootloader/README.md`. The stock one that libDaisy ships
+**Once per board:** `./flash.sh boot` writes the Daisy bootloader to the MCU's
+internal flash: `3rdpty/bootloader/daisyboot2-intdfu-2000ms.hex`, a
+reimplementation meant to behave the same as the stock one.
+`./flash.sh boot v6_4` writes
+`3rdpty/bootloader/dsy_bootloader_v6_4-intdfu-2000ms.hex` instead: the stock
+bootloader plus some stability fixes, and the one to use when you want fewer
+variables while debugging. See `3rdpty/bootloader/README.md`. The stock one that libDaisy ships
 (`3rdpty/libDaisy/core/dsy_bootloader_v6_4-intdfu-2000ms.bin`, written at
 `0x08000000`) works too.
 
@@ -399,6 +429,21 @@ looks for it, by either route:
 `flash.sh` looks for STM32CubeProgrammer in its default install directory and
 for `dfu-util` under `local/bin/dfu-util/`; set `CUBEPROG_DIR` or `DFU_UTIL` to
 point elsewhere.
+
+**The no-bootloader image** (`./build.sh nobl`, above) goes to internal flash
+at `0x08000000`, where it **replaces the Daisy bootloader**. After that, the two
+routes above write QSPI but nothing starts what they write. `./flash.sh boot`
+puts the bootloader back.
+
+- `./flash.sh nobl` -- over SWD. Internal flash needs no external loader.
+- `./flash.sh nobl dfu` -- over USB-C, through the STM32's own ROM DFU
+  bootloader, which is always there. Enter it by hand: hold BOOT, tap RESET,
+  release BOOT, then run this (it waits up to 30 s). No ST-LINK needed. dfu-util
+reports an error when the board leaves DFU after the write; that is expected,
+and the script ignores it once the download itself succeeded. The ROM
+  DFU has the same USB ID as the Daisy bootloader; the script checks for the
+  ROM's "Option Bytes" alt setting so that it never aims this write at the
+  Daisy bootloader.
 
 ## Debug
 

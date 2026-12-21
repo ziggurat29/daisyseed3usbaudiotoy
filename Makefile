@@ -134,3 +134,38 @@ $(OBJECTS): $(BUILD_DIR)/chips-$(SYNTH_CHIPS).stamp
 $(BUILD_DIR)/chips-$(SYNTH_CHIPS).stamp: | $(BUILD_DIR)
 	rm -f $(BUILD_DIR)/chips-*.stamp
 	touch $@
+
+# The no-bootloader build: `./build.sh nobl` -> build/$(TARGET)-nobl.{elf,bin,hex}.
+# The same BOOT_SRAM image as above, packed by daisypack into a self-loading
+# image for the MCU's internal flash (0x08000000), with no Daisy bootloader:
+# a small stub decompresses the app into AXI SRAM at reset and starts it.
+# Uncompressed, the app does not fit the 128 KiB of internal flash.
+#
+# daisypack is NOT part of this repository. Install it yourself (daisypack.py
+# with its daisy-seed-*.dpb bundle beside it) and point DAISYPACK at it; the
+# default is where a machine-local copy lives. Without it, this target stops
+# and says so; the bootloader build above needs nothing extra.
+#
+# PACK_METHOD: deflate (smaller) or lz4 (larger, faster to unpack at reset).
+# Measured unpack time at reset (64 MHz HSI, DWT cycles from stub entry to
+# hand-off, 2026-12-20): deflate 91 ms, lz4 14 ms with the caches on; 299 ms
+# and 92 ms with them off. The profile's stub turns the I- and D-cache on for
+# the load (ds_cache_enable); its hand-off cleans them and gives the app the
+# reset state. A bundle older than 2026-12-20 leaves them off: add
+# ds_cache_enable to PACK_STUB_ADD there.
+#
+# PACK_STUB_ADD: extra stub components. ds_timing measures the unpack: it
+# leaves the cycle count in backup SRAM at 0x38800FF4.
+DAISYPACK ?= local/bin/daisypack/daisypack.py
+PACK_METHOD ?= deflate
+PACK_STUB_ADD ?=
+
+.PHONY: nobl
+nobl: $(BUILD_DIR)/$(TARGET)-nobl.elf $(BUILD_DIR)/$(TARGET)-nobl.bin $(BUILD_DIR)/$(TARGET)-nobl.hex
+
+# libDaisy's %.bin and %.hex rules make the other two from this ELF. The
+# layout report goes to build/$(TARGET)-nobl.pack.txt.
+$(BUILD_DIR)/$(TARGET)-nobl.elf: $(BUILD_DIR)/$(TARGET).elf Makefile
+	@test "$(APP_TYPE)" = BOOT_SRAM || { echo "nobl: needs APP_TYPE=BOOT_SRAM (the whole app in RAM), not $(APP_TYPE)" >&2; exit 1; }
+	@test -f "$(DAISYPACK)" || { echo "nobl: daisypack not found at '$(DAISYPACK)'. It is not part of this repository; install it and set DAISYPACK=path/to/daisypack.py" >&2; exit 1; }
+	python3 "$(DAISYPACK)" pack $< --profile daisy-seed-no-bl --method $(PACK_METHOD) $(addprefix --stub-add ,$(PACK_STUB_ADD)) --map $(BUILD_DIR)/$(TARGET)-nobl.pack.txt -o $@

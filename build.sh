@@ -2,6 +2,9 @@
 # Build inside the ds3-arm container (tools/docker/Dockerfile).
 #
 #   ./build.sh              build the firmware -> build/ds3usbaudiotoy.{elf,bin}
+#   ./build.sh nobl         also pack it for internal flash with no bootloader
+#                           -> build/ds3usbaudiotoy-nobl.{elf,bin,hex}; needs
+#                           daisypack, which is not in this repository (Makefile)
 #   ./build.sh clean        remove build/
 #   ./build.sh libdaisy     build 3rdpty/libDaisy/build/libdaisy.a (once, and
 #                           again whenever libDaisy changes)
