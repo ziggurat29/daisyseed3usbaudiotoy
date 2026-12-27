@@ -19,10 +19,11 @@ K. Weston Phelan and George Alistair Sanger, under the MIT licence: see
 
 The file was taken from [libADLMIDI](https://github.com/Wohlstand/libADLMIDI)
 (`fm_banks/wopl_files/fatman-4op.wopl`, as of commit `117a2d7506ec`) and
-converted with the FM core's tool:
+converted with the FM core's tool (the core has the same file, as
+`banks/fatman-4op.fmb`, and a smaller two-operator set beside it):
 
 ```sh
-python tools/wopl_fmb.py to-fmb fatman-4op.wopl default.fmb
+python 3rdpty/z29fmsynthcore001/tools/wopl_fmb.py to-fmb fatman-4op.wopl default.fmb
 ```
 
 That is 175 instruments (128 programs and 47 drum notes), 174 of them

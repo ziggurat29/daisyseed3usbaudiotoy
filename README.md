@@ -36,7 +36,8 @@ You can also load custom banks (over SysEx).  The app uses a custom bank format
 the others incomplete and awkward to extend transparently for the missing
 bits.
 
-I did make a tool `wopl_fmb.py` to convert to/from `*.wopl` format native to
+The synth core has a tool `wopl_fmb.py` (in
+`3rdpty/z29fmsynthcore001/tools`) to convert to/from `*.wopl` format native to
 the well-known 'OPL3 Bank Editor' program.  That program can in turn convert
 to/from pretty much everything else, so it's the Rosetta Stone to anything you
 might have on-hand.  Additionally it can edit banks, and you can audition the
@@ -83,15 +84,15 @@ This project uses libDaisy as a submodule (presently my fork, on its
 `integration` branch, which has some fixes for which there are PRs not yet
 merged), and libDaisy in turn has six submodules of its own (ST HAL, CMSIS,
 CMSIS-DSP, CMSIS-Device, ST USB device library, googletest). TinyUSB is a
-second submodule (`3rdpty/tinyusb`, at release 0.21.0). You need all of
-them:
+second submodule (`3rdpty/tinyusb`, at release 0.21.0), and the FM synth core
+a third (`3rdpty/z29fmsynthcore001`). You need all of them:
 
 ```sh
 git clone --recursive <this repo>
 ```
 
-Already cloned without `--recursive`? Then `3rdpty/libDaisy` is empty and
-nothing builds. Fix with:
+Already cloned without `--recursive`, or pulled a version that added a
+submodule? Then its directory is empty and nothing builds. Fix with:
 
 ```sh
 git submodule update --init --recursive
@@ -121,7 +122,7 @@ the only compiler this has been built with. Without Docker the same two steps
 are `make -C 3rdpty/libDaisy` and `make`, with `arm-none-eabi-gcc` on your
 `PATH`; that route has not been tried here.
 
-The FM core in `3rdpty/fw/core` is compiled as it stands, with its default
+The FM core in `3rdpty/z29fmsynthcore001` is compiled as it stands, with its default
 configuration (full OPL3); the `Makefile` lists the files it uses.
 
 The application is built for the Daisy bootloader as `APP_TYPE = BOOT_SRAM`:
@@ -182,8 +183,14 @@ default is back. The default is built into the firmware from
 [`banks/README.md`](banks/README.md) for its source and licence, and for how
 to change it).
 The bank format is bespoke; details are in the header comment of
-`3rdpty/fw/core/fmmidi/fm_bank.h`, and `tools/wopl_fmb.py` converts to and
-from WOPL banks (see [`tools/wopl_fmb.md`](tools/wopl_fmb.md)).
+`3rdpty/z29fmsynthcore001/fmmidi/fm_bank.h`. The core's
+`tools/wopl_fmb.py` converts to and from WOPL banks, and `dump` shows what is in
+one (see [its README](3rdpty/z29fmsynthcore001/tools/README.md)):
+
+```sh
+python 3rdpty/z29fmsynthcore001/tools/wopl_fmb.py to-fmb song.wopl song.fmb
+python 3rdpty/z29fmsynthcore001/tools/wopl_fmb.py dump song.fmb
+```
 
 `tools/midisend.py` is a host-side test tool for it (it needs `mido`,
 `python-rtmidi` and `pyserial`; `pip install -r tools/requirements.txt` gets
@@ -211,7 +218,7 @@ of voices. `./build.sh SYNTH_CHIPS=1` (1 to 4) changes that.
 
 Any other MIDI sender can play the board too; only banks and the two queries
 need the tool, since they travel as System Exclusive messages of the FM core's
-own (`3rdpty/fw/core/oplport`).
+own (`3rdpty/z29fmsynthcore001/oplport`).
 
 ### USB serial (`USB=cdc`)
 
@@ -477,10 +484,10 @@ never exposed to the network.
 | `3rdpty/libDaisy` | submodule, pinned |
 | `3rdpty/tinyusb` | submodule, pinned to release 0.21.0 |
 | `3rdpty/bootloader/` | the Daisy bootloader build that `./flash.sh boot` writes |
-| `3rdpty/fw/core` | the FM synth core: OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol |
+| `3rdpty/z29fmsynthcore001` | submodule, pinned: the FM synth core (OPL2/OPL3 chip, DRO and MIDI players, OPL port protocol) and its bank tool |
 | `tools/oplsend.py` | host-side test tool for the OPL port: play, set, query |
 | `tools/midisend.py` | host-side test tool for the MIDI port: play, send banks, query |
-| `tools/wopl_fmb.py` | `.fmb` banks to and from WOPL, and a check of a bank ([`tools/wopl_fmb.md`](tools/wopl_fmb.md)) |
+| `tools/board.py` | what those two add to the core's tools of the same names: this board's output settings |
 | `local/` | machine-local, gitignored: host tool binaries, datasheets, notes |
 
 ## License

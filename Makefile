@@ -10,11 +10,11 @@ TARGET = ds3usbaudiotoy
 #   BOOT_QSPI: executed in place from QSPI
 APP_TYPE ?= BOOT_SRAM
 
-# The FM core, used exactly as it is in 3rdpty/fw/core: no file there is
+# The FM core, a submodule, used exactly as it is: no file there is
 # edited, and it is configured only through its own documented macros. Its
 # defaults are full OPL3; the one thing set here is how many chips the MIDI
 # synth plays across.
-FM_CORE = 3rdpty/fw/core
+FM_CORE = 3rdpty/z29fmsynthcore001
 
 # OPL3 chips under the MIDI synth, 1 to 4 (FM_SYNTH_CHIPS, fm_synth.h). Each
 # is 18 two-operator voices, or 6 four-operator ones: with one chip, music
@@ -45,14 +45,13 @@ $(FM_CORE)/fmopl/fm_env.c \
 $(FM_CORE)/fmopl/fm_op.c \
 $(FM_CORE)/fmopl/fm_tables.c \
 $(FM_CORE)/oplport/opl_link.c \
-$(FM_CORE)/stream/pkt7.c \
+$(FM_CORE)/oplport/pkt7.c \
 src/out_ctl.c
 
 C_INCLUDES = \
 -Isrc \
 -I$(FM_CORE)/fmopl \
--I$(FM_CORE)/oplport \
--I$(FM_CORE)/stream
+-I$(FM_CORE)/oplport
 
 ifeq ($(USB),midi)
 CPP_SOURCES = src/main_midi.cpp

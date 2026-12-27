@@ -5,3 +5,6 @@
 [submodule "3rdpty/tinyusb"]
 	path = 3rdpty/tinyusb
 	url = https://github.com/hathach/tinyusb.git
+[submodule "3rdpty/z29fmsynthcore001"]
+	path = 3rdpty/z29fmsynthcore001
+	url = https://github.com/ziggurat29/z29fmsynthcore001.git

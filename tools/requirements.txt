@@ -1,6 +1,6 @@
 # What the host-side tools in this directory need:
 #   pip install -r tools/requirements.txt
-# oplsend.py: pyserial. midisend.py: all three. wopl_fmb.py: nothing.
+# oplsend.py: pyserial. midisend.py: all three.
 pyserial
 mido
 python-rtmidi
